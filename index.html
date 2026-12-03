@@ -455,137 +455,200 @@
           <span style="font-size:0.75rem; font-weight:800; color:#38bdf8;">كود Google Apps Script الكامل (الرفع + الجلب + تحديث Excel):</span>
           <button type="button" onclick="copyGasModalCode(this)" class="btn btn-primary btn-sm" style="width:auto; padding:4px 10px;">📋 نسخ الكود بالكامل</button>
         </div>
-        <pre id="gas-modal-code">function doPost(e) {
-  try {
-    var folderName = "نسخ_شبكة_نائف_نت";
-    var folders = DriveApp.getFoldersByName(folderName);
-    var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
-
-    var rawData = e.postData.contents;
-    var parsed = JSON.parse(rawData);
-    var db = parsed.data;
-    var timestamp = parsed.timestamp || new Date().toISOString();
-    var cleanStamp = timestamp.replace(/[:|\s\/]/g, "-");
-
-    var jsonFileName = "NaifNet_Backup_" + cleanStamp + ".json";
-    folder.createFile(jsonFileName, JSON.stringify(db, null, 2), MimeType.PLAIN_TEXT);
-
-    var files = folder.getFiles();
-    var jsonList = [];
-    while (files.hasNext()) {
-      var f = files.next();
-      if (f.getName().endsWith(".json")) {
-        jsonList.push({ file: f, date: f.getDateCreated() });
-      }
-    }
-    if (jsonList.length > 50) {
-      jsonList.sort(function(a, b) { return b.date - a.date; });
-      for (var i = 50; i < jsonList.length; i++) {
-        jsonList[i].file.setTrashed(true);
-      }
-    }
-
-    var sheetFileName = "كشوفات_شبكة_نائف_نت";
-    var ss = null;
-    var sheetFiles = folder.getFilesByName(sheetFileName);
-    if (sheetFiles.hasNext()) {
-      ss = SpreadsheetApp.open(sheetFiles.next());
-    } else {
-      ss = SpreadsheetApp.create(sheetFileName);
-      var createdFile = DriveApp.getFileById(ss.getId());
-      createdFile.moveTo(folder);
-    }
-
-    var clientsSheet = getOrCreateSheet(ss, "حسابات_البقالات");
-    clientsSheet.clear();
-    clientsSheet.setRightToLeft(true);
-    var clientHeaders = ["م", "اسم العميل", "رقم الهاتف", "عدد العمليات", "إجمالي المسحوبات والآجل", "إجمالي المسدد (الواصل)", "الرصيد المتبقي (ريال)"];
-    clientsSheet.appendRow(clientHeaders);
-    styleHeaderRow(clientsSheet, clientHeaders.length, "#1e3a8a");
-
-    var clients = db.clients || [];
-    var transactions = db.transactions || [];
-    var totalSalesAll = 0, totalPaidAll = 0, totalDebtAll = 0;
-
-    clients.forEach(function(c, idx) {
-      var cTxs = transactions.filter(function(t) { return t.clientId === c.id; });
-      var cSales = 0, cPaid = 0;
-      cTxs.forEach(function(t) {
-        cSales += (Number(t.billTotal) || 0);
-        cPaid += (Number(t.paid) || 0);
-      });
-      var bal = Number(c.balance) || 0;
-      totalSalesAll += cSales;
-      totalPaidAll += cPaid;
-      totalDebtAll += bal;
-      clientsSheet.appendRow([idx + 1, c.name, c.phone || "-", cTxs.length, cSales, cPaid, bal]);
-    });
-
-    if (clients.length > 0) {
-      var totalRowIdx = clients.length + 2;
-      clientsSheet.appendRow(["", "الإجمالي العام للسوق", "", transactions.length, totalSalesAll, totalPaidAll, totalDebtAll]);
-      clientsSheet.getRange(totalRowIdx, 1, 1, clientHeaders.length).setBackground("#fef2f2").setFontWeight("bold").setFontColor("#b91c1c");
-    }
-    clientsSheet.appendRow(["آخر تحديث تلقائي:", timestamp]);
-
-    var txSheet = getOrCreateSheet(ss, "سجل_العمليات");
-    txSheet.clear();
-    txSheet.setRightToLeft(true);
-    var txHeaders = ["رقم السند", "نوع الحركة", "اليوم", "التاريخ والوقت", "اسم العميل", "البيان / التفاصيل", "المضاف (ريال)", "الواصل (ريال)", "طريقة السداد", "المتبقي (ريال)", "ملاحظات"];
-    txSheet.appendRow(txHeaders);
-    styleHeaderRow(txSheet, txHeaders.length, "#0f172a");
-
-    transactions.forEach(function(t) {
-      var cl = clients.find(function(c) { return c.id === t.clientId; });
-      var itemsDesc = (t.items && t.items.length > 0)
-        ? t.items.map(function(i) { return i.name + " (" + i.qty + "×" + i.price + ")"; }).join(" + ")
-        : (t.type || "");
-      txSheet.appendRow([
-        t.voucherNo || "", t.type || "", t.day || "", t.date || "",
-        cl ? cl.name : (t.recipientName || "غير معروف"), itemsDesc,
-        Number(t.billTotal) || 0, Number(t.paid) || 0, t.payMethod || "-",
-        Number(t.remaining) || 0, t.note || ""
-      ]);
-    });
-
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", file: jsonFileName })).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() })).setMimeType(ContentService.MimeType.JSON);
+        <pre id="gas-modal-code">function getOrCreateLegacySheet() {
+  var fileName = "حسابات شبكة نائف نت";
+  var files = DriveApp.getFilesByName(fileName);
+  var ss;
+  if (files.hasNext()) {
+    ss = SpreadsheetApp.open(files.next());
+  } else {
+    ss = SpreadsheetApp.create(fileName);
   }
+  var sheet = ss.getSheetByName("بيانات_الحسابات");
+  if (!sheet) {
+    sheet = ss.insertSheet("بيانات_الحسابات");
+  }
+  return sheet;
 }
 
-function getOrCreateSheet(ss, name) {
+function getOrCreateFolderByName(name) {
+  var folders = DriveApp.getFoldersByName(name);
+  return folders.hasNext() ? folders.next() : DriveApp.createFolder(name);
+}
+
+function getOrCreateSheetTab(ss, name) {
   var sheet = ss.getSheetByName(name);
   if (!sheet) sheet = ss.insertSheet(name);
   return sheet;
 }
 
 function styleHeaderRow(sheet, colsCount, bgColor) {
-  sheet.getRange(1, 1, 1, colsCount).setBackground(bgColor).setFontColor("#ffffff").setFontWeight("bold").setHorizontalAlignment("center");
+  sheet.getRange(1, 1, 1, colsCount)
+    .setBackground(bgColor)
+    .setFontColor("#ffffff")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center");
+}
+
+function saveJsonSnapshotAndReports(db, timestamp) {
+  var folder = getOrCreateFolderByName("نسخ_شبكة_نائف_نت");
+  var cleanStamp = String(timestamp || new Date().toISOString()).replace(/[:|\s\/]/g, "-");
+  var jsonFileName = "NaifNet_Backup_" + cleanStamp + ".json";
+  folder.createFile(jsonFileName, JSON.stringify(db, null, 2), MimeType.PLAIN_TEXT);
+
+  var files = folder.getFiles();
+  var jsonList = [];
+  while (files.hasNext()) {
+    var f = files.next();
+    if (f.getName().endsWith(".json")) {
+      jsonList.push({ file: f, date: f.getDateCreated() });
+    }
+  }
+  if (jsonList.length > 50) {
+    jsonList.sort(function(a, b) { return b.date - a.date; });
+    for (var i = 50; i < jsonList.length; i++) {
+      jsonList[i].file.setTrashed(true);
+    }
+  }
+
+  var sheetFileName = "كشوفات_شبكة_نائف_نت";
+  var ss = null;
+  var sheetFiles = folder.getFilesByName(sheetFileName);
+  if (sheetFiles.hasNext()) {
+    ss = SpreadsheetApp.open(sheetFiles.next());
+  } else {
+    ss = SpreadsheetApp.create(sheetFileName);
+    DriveApp.getFileById(ss.getId()).moveTo(folder);
+  }
+
+  var clientsSheet = getOrCreateSheetTab(ss, "حسابات_البقالات");
+  clientsSheet.clear();
+  clientsSheet.setRightToLeft(true);
+  var clientHeaders = ["م", "اسم العميل", "رقم الهاتف", "عدد العمليات", "إجمالي المسحوبات والآجل", "إجمالي المسدد (الواصل)", "الرصيد المتبقي (ريال)"];
+  clientsSheet.appendRow(clientHeaders);
+  styleHeaderRow(clientsSheet, clientHeaders.length, "#1e3a8a");
+
+  var clients = db.clients || [];
+  var transactions = db.transactions || [];
+  var totalSalesAll = 0, totalPaidAll = 0, totalDebtAll = 0;
+
+  clients.forEach(function(c, idx) {
+    var cTxs = transactions.filter(function(t) { return t.clientId === c.id; });
+    var cSales = 0, cPaid = 0;
+    cTxs.forEach(function(t) {
+      cSales += (Number(t.billTotal) || 0);
+      cPaid += (Number(t.paid) || 0);
+    });
+    var bal = Number(c.balance) || 0;
+    totalSalesAll += cSales;
+    totalPaidAll += cPaid;
+    totalDebtAll += bal;
+    clientsSheet.appendRow([idx + 1, c.name, c.phone || "-", cTxs.length, cSales, cPaid, bal]);
+  });
+
+  if (clients.length > 0) {
+    var totalRowIdx = clients.length + 2;
+    clientsSheet.appendRow(["", "الإجمالي العام للسوق", "", transactions.length, totalSalesAll, totalPaidAll, totalDebtAll]);
+    clientsSheet.getRange(totalRowIdx, 1, 1, clientHeaders.length)
+      .setBackground("#fef2f2")
+      .setFontWeight("bold")
+      .setFontColor("#b91c1c");
+  }
+  clientsSheet.appendRow(["آخر تحديث تلقائي:", timestamp]);
+
+  var txSheet = getOrCreateSheetTab(ss, "سجل_العمليات");
+  txSheet.clear();
+  txSheet.setRightToLeft(true);
+  var txHeaders = ["رقم السند", "نوع الحركة", "اليوم", "التاريخ والوقت", "اسم العميل", "البيان / التفاصيل", "المضاف (ريال)", "الواصل (ريال)", "طريقة السداد", "المتبقي (ريال)", "ملاحظات"];
+  txSheet.appendRow(txHeaders);
+  styleHeaderRow(txSheet, txHeaders.length, "#0f172a");
+
+  transactions.forEach(function(t) {
+    var cl = clients.find(function(c) { return c.id === t.clientId; });
+    var itemsDesc = (t.items && t.items.length > 0)
+      ? t.items.map(function(i) { return i.name + " (" + i.qty + "×" + i.price + ")"; }).join(" + ")
+      : (t.type || "");
+    txSheet.appendRow([
+      t.voucherNo || "", t.type || "", t.day || "", t.date || "",
+      cl ? cl.name : (t.recipientName || "غير معروف"), itemsDesc,
+      Number(t.billTotal) || 0, Number(t.paid) || 0, t.payMethod || "-",
+      Number(t.remaining) || 0, t.note || ""
+    ]);
+  });
+
+  return jsonFileName;
 }
 
 function doGet(e) {
-  if (e && e.parameter && e.parameter.action === "restore") {
-    try {
-      var folders = DriveApp.getFoldersByName("نسخ_شبكة_نائف_نت");
-      if (!folders.hasNext()) return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "لا يوجد مجلد" })).setMimeType(ContentService.MimeType.JSON);
-      var folder = folders.next();
-      var files = folder.getFiles();
-      var latestFile = null, latestDate = 0;
-      while (files.hasNext()) {
-        var f = files.next();
-        if (f.getName().endsWith(".json") && f.getDateCreated().getTime() > latestDate) {
-          latestDate = f.getDateCreated().getTime();
-          latestFile = f;
-        }
-      }
-      if (!latestFile) return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "لا توجد ملفات" })).setMimeType(ContentService.MimeType.JSON);
-      return ContentService.createTextOutput(JSON.stringify({ status: "success", fileName: latestFile.getName(), data: JSON.parse(latestFile.getBlob().getDataAsString()) })).setMimeType(ContentService.MimeType.JSON);
-    } catch (err) {
-      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() })).setMimeType(ContentService.MimeType.JSON);
-    }
+  var sheet = getOrCreateLegacySheet();
+
+  // حفظ عبر GET (متوافق مع النظام الأول)
+  if (e && e.parameter && e.parameter.save_data) {
+    sheet.getRange(1, 1).setValue(e.parameter.save_data);
+    return ContentService.createTextOutput(JSON.stringify({status: "ok"}))
+      .setMimeType(ContentService.MimeType.JSON);
   }
-  return ContentService.createTextOutput("✅ سيرفر المزامنة السحابية لشبكة نائف نت يعمل بنجاح!");
+
+  // جلب منظم للنظام الموحد
+  if (e && e.parameter && e.parameter.action === "restore") {
+    var raw = sheet.getRange(1, 1).getValue();
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        var payloadData = (parsed && parsed.data) ? parsed.data : parsed;
+        return ContentService.createTextOutput(JSON.stringify({
+          status: "success",
+          data: payloadData
+        })).setMimeType(ContentService.MimeType.JSON);
+      } catch (err) {}
+    }
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "error",
+      message: "لا توجد بيانات محفوظة"
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  // قراءة الحسابات للمزامنة (متوافق مع النظام الأول)
+  var data = sheet.getRange(1, 1).getValue();
+  return ContentService.createTextOutput(data || "{}")
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var sheet = getOrCreateLegacySheet();
+    var rawData = "";
+
+    if (e && e.postData && e.postData.contents) {
+      rawData = e.postData.contents;
+    } else if (e && e.parameter && e.parameter.data) {
+      rawData = e.parameter.data;
+    }
+
+    var savedFile = "";
+    if (rawData) {
+      sheet.getRange(1, 1).setValue(rawData);
+      try {
+        var parsed = JSON.parse(rawData);
+        var dbPayload = (parsed && parsed.data) ? parsed.data : parsed;
+        var ts = (parsed && parsed.timestamp) ? parsed.timestamp : new Date().toISOString();
+        if (dbPayload && (Array.isArray(dbPayload.clients) || Array.isArray(dbPayload.transactions))) {
+          savedFile = saveJsonSnapshotAndReports(dbPayload, ts);
+        }
+      } catch (reportErr) {}
+    }
+
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "success",
+      result: "ok",
+      file: savedFile
+    })).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "error",
+      message: err.toString()
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
 }
 
 function grantPermissions() {
@@ -3752,7 +3815,7 @@ Q`;
       });
       const resultText = await res.text();
       const resultJson = JSON.parse(resultText);
-      if (resultJson.status === 'success') {
+      if (resultJson && (resultJson.status === 'success' || resultJson.status === 'ok' || resultJson.result === 'ok')) {
         db.settings.lastBackup = nowStr;
         localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
         setBadge('googleSyncBadge', 'Google: ✅ تمت المزامنة', 'ok');
@@ -3832,8 +3895,10 @@ Q`;
       const resultText = await res.text();
       const resultJson = JSON.parse(resultText);
 
-      if (resultJson.status === 'success' && resultJson.data) {
-        const cloud = resultJson.data;
+      const cloud = (resultJson && resultJson.status === 'success' && resultJson.data)
+        ? resultJson.data
+        : ((resultJson && resultJson.data) ? resultJson.data : resultJson);
+      if (cloud && (Array.isArray(cloud.clients) || Array.isArray(cloud.transactions) || typeof cloud === 'object') && Object.keys(cloud).length > 0 && resultJson.status !== 'error') {
         let addedClients = 0, addedTxs = 0, addedStock = 0, addedExp = 0;
 
         (cloud.cards || []).forEach(cc => {
