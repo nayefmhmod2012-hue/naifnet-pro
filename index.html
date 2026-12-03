@@ -455,194 +455,186 @@
           <span style="font-size:0.75rem; font-weight:800; color:#38bdf8;">كود Google Apps Script الكامل (الرفع + الجلب + تحديث Excel):</span>
           <button type="button" onclick="copyGasModalCode(this)" class="btn btn-primary btn-sm" style="width:auto; padding:4px 10px;">📋 نسخ الكود بالكامل</button>
         </div>
-        <pre id="gas-modal-code">function getOrCreateLegacySheet() {
+        <pre id="gas-modal-code">function getMainSpreadsheet() {
   var fileName = "حسابات شبكة نائف نت";
   var files = DriveApp.getFilesByName(fileName);
-  var ss;
   if (files.hasNext()) {
-    ss = SpreadsheetApp.open(files.next());
-  } else {
-    ss = SpreadsheetApp.create(fileName);
+    return SpreadsheetApp.open(files.next());
   }
-  var sheet = ss.getSheetByName("بيانات_الحسابات");
+  return SpreadsheetApp.create(fileName);
+}
+
+function getOrCreateTab(ss, tabName) {
+  var sheet = ss.getSheetByName(tabName);
   if (!sheet) {
-    sheet = ss.insertSheet("بيانات_الحسابات");
+    sheet = ss.insertSheet(tabName);
   }
   return sheet;
 }
 
-function getOrCreateFolderByName(name) {
-  var folders = DriveApp.getFoldersByName(name);
-  return folders.hasNext() ? folders.next() : DriveApp.createFolder(name);
+function getBackupFolder() {
+  var folders = DriveApp.getFoldersByName("نسخ_شبكة_نائف_نت");
+  return folders.hasNext() ? folders.next() : DriveApp.createFolder("نسخ_شبكة_نائف_نت");
 }
 
-function getOrCreateSheetTab(ss, name) {
-  var sheet = ss.getSheetByName(name);
-  if (!sheet) sheet = ss.insertSheet(name);
-  return sheet;
-}
-
-function styleHeaderRow(sheet, colsCount, bgColor) {
-  sheet.getRange(1, 1, 1, colsCount)
-    .setBackground(bgColor)
-    .setFontColor("#ffffff")
-    .setFontWeight("bold")
-    .setHorizontalAlignment("center");
-}
-
-function saveJsonSnapshotAndReports(db, timestamp) {
-  var folder = getOrCreateFolderByName("نسخ_شبكة_نائف_نت");
-  var cleanStamp = String(timestamp || new Date().toISOString()).replace(/[:|\s\/]/g, "-");
-  var jsonFileName = "NaifNet_Backup_" + cleanStamp + ".json";
-  folder.createFile(jsonFileName, JSON.stringify(db, null, 2), MimeType.PLAIN_TEXT);
-
-  var files = folder.getFiles();
-  var jsonList = [];
-  while (files.hasNext()) {
-    var f = files.next();
-    if (f.getName().endsWith(".json")) {
-      jsonList.push({ file: f, date: f.getDateCreated() });
-    }
-  }
-  if (jsonList.length > 50) {
-    jsonList.sort(function(a, b) { return b.date - a.date; });
-    for (var i = 50; i < jsonList.length; i++) {
-      jsonList[i].file.setTrashed(true);
-    }
-  }
-
-  var sheetFileName = "كشوفات_شبكة_نائف_نت";
-  var ss = null;
-  var sheetFiles = folder.getFilesByName(sheetFileName);
-  if (sheetFiles.hasNext()) {
-    ss = SpreadsheetApp.open(sheetFiles.next());
-  } else {
-    ss = SpreadsheetApp.create(sheetFileName);
-    DriveApp.getFileById(ss.getId()).moveTo(folder);
-  }
-
-  var clientsSheet = getOrCreateSheetTab(ss, "حسابات_البقالات");
-  clientsSheet.clear();
-  clientsSheet.setRightToLeft(true);
-  var clientHeaders = ["م", "اسم العميل", "رقم الهاتف", "عدد العمليات", "إجمالي المسحوبات والآجل", "إجمالي المسدد (الواصل)", "الرصيد المتبقي (ريال)"];
-  clientsSheet.appendRow(clientHeaders);
-  styleHeaderRow(clientsSheet, clientHeaders.length, "#1e3a8a");
-
+// تحويل صيغة التطبيق الجديد (db) إلى صيغة التطبيق القديم (ledger) مع دمج تفاصيل الأصناف تلقائياً
+function convertDbToLegacy(db) {
+  var legacy = {};
   var clients = db.clients || [];
   var transactions = db.transactions || [];
-  var totalSalesAll = 0, totalPaidAll = 0, totalDebtAll = 0;
-
-  clients.forEach(function(c, idx) {
+  clients.forEach(function(c) {
     var cTxs = transactions.filter(function(t) { return t.clientId === c.id; });
-    var cSales = 0, cPaid = 0;
-    cTxs.forEach(function(t) {
-      cSales += (Number(t.billTotal) || 0);
-      cPaid += (Number(t.paid) || 0);
+    legacy[c.name] = {
+      phone: c.phone || "",
+      transactions: cTxs.map(function(t) {
+        var isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
+        var itemsText = (t.items && t.items.length > 0)
+          ? t.items.map(function(i) { return i.name + " (" + i.qty + "×" + i.price + ")"; }).join("، ")
+          : "";
+        var finalNote = itemsText
+          ? (t.note ? itemsText + " - " + t.note : itemsText)
+          : (t.note || "");
+
+        return {
+          id: Number(String(t.id || "").replace(/\D/g, "")) || Date.now(),
+          date: t.isoDate || (String(t.date || "").match(/\d{4}-\d{2}-\d{2}/) || [""])[0],
+          time: "",
+          type: isCredit ? "credit" : "debit",
+          amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
+          note: finalNote
+        };
+      })
+    };
+  });
+  return legacy;
+}
+
+// تحويل صيغة التطبيق القديم (ledger) إلى صيغة التطبيق الجديد (db)
+function convertLegacyToDb(legacy) {
+  var db = {
+    cards: [
+      { id: "c1", name: "100", price: 80, retailPrice: 100 },
+      { id: "c2", name: "200", price: 180, retailPrice: 200 },
+      { id: "c3", name: "250", price: 225, retailPrice: 250 },
+      { id: "c4", name: "300", price: 270, retailPrice: 300 },
+      { id: "c5", name: "500", price: 450, retailPrice: 500 }
+    ],
+    clients: [],
+    transactions: [],
+    stockLogs: [],
+    expenses: [],
+    actualStockCounts: {}
+  };
+  var idx = 1;
+  var vNo = 1001;
+  Object.keys(legacy).forEach(function(custName) {
+    var entry = legacy[custName];
+    if (!entry || !Array.isArray(entry.transactions)) return;
+    var cid = "cl_sync_" + idx++;
+    var bal = 0;
+    var sortedTxs = entry.transactions.slice().sort(function(a, b) {
+      return String(a.date || "").localeCompare(String(b.date || "")) || (Number(a.id) || 0) - (Number(b.id) || 0);
     });
-    var bal = Number(c.balance) || 0;
-    totalSalesAll += cSales;
-    totalPaidAll += cPaid;
-    totalDebtAll += bal;
-    clientsSheet.appendRow([idx + 1, c.name, c.phone || "-", cTxs.length, cSales, cPaid, bal]);
+    sortedTxs.forEach(function(lt) {
+      var isDebit = lt.type === "debit";
+      var amt = Number(lt.amount) || 0;
+      var oldBal = bal;
+      var bill = isDebit ? amt : 0;
+      var paid = isDebit ? 0 : amt;
+      bal = oldBal + bill - paid;
+      db.transactions.unshift({
+        id: "tx_sync_" + (lt.id || (vNo + "_" + Math.floor(Math.random() * 9999))),
+        voucherNo: vNo++,
+        clientId: cid,
+        type: isDebit ? "details" : "payment",
+        isoDate: lt.date || "",
+        date: lt.date || "",
+        day: "",
+        items: [],
+        billTotal: bill,
+        oldBalance: oldBal,
+        grandTotal: oldBal + bill,
+        paid: paid,
+        payMethod: isDebit ? "" : "نقداً",
+        remaining: bal,
+        serialRange: "",
+        note: lt.note || ""
+      });
+    });
+    db.clients.push({
+      id: cid,
+      name: custName,
+      phone: entry.phone || "",
+      balance: bal
+    });
   });
+  return db;
+}
 
-  if (clients.length > 0) {
-    var totalRowIdx = clients.length + 2;
-    clientsSheet.appendRow(["", "الإجمالي العام للسوق", "", transactions.length, totalSalesAll, totalPaidAll, totalDebtAll]);
-    clientsSheet.getRange(totalRowIdx, 1, 1, clientHeaders.length)
-      .setBackground("#fef2f2")
-      .setFontWeight("bold")
-      .setFontColor("#b91c1c");
+function saveLatestStateFiles(folder, dbObj, legacyObj) {
+  var files = folder.getFiles();
+  while (files.hasNext()) {
+    var f = files.next();
+    var n = f.getName();
+    if (n === "LATEST_UNIFIED_DB.json" || n === "LATEST_LEGACY_LEDGER.json") {
+      f.setTrashed(true);
+    }
   }
-  clientsSheet.appendRow(["آخر تحديث تلقائي:", timestamp]);
+  folder.createFile("LATEST_UNIFIED_DB.json", JSON.stringify(dbObj), MimeType.PLAIN_TEXT);
+  folder.createFile("LATEST_LEGACY_LEDGER.json", JSON.stringify(legacyObj), MimeType.PLAIN_TEXT);
+}
 
-  var txSheet = getOrCreateSheetTab(ss, "سجل_العمليات");
-  txSheet.clear();
-  txSheet.setRightToLeft(true);
-  var txHeaders = ["رقم السند", "نوع الحركة", "اليوم", "التاريخ والوقت", "اسم العميل", "البيان / التفاصيل", "المضاف (ريال)", "الواصل (ريال)", "طريقة السداد", "المتبقي (ريال)", "ملاحظات"];
-  txSheet.appendRow(txHeaders);
-  styleHeaderRow(txSheet, txHeaders.length, "#0f172a");
-
-  transactions.forEach(function(t) {
-    var cl = clients.find(function(c) { return c.id === t.clientId; });
-    var itemsDesc = (t.items && t.items.length > 0)
-      ? t.items.map(function(i) { return i.name + " (" + i.qty + "×" + i.price + ")"; }).join(" + ")
-      : (t.type || "");
-    txSheet.appendRow([
-      t.voucherNo || "", t.type || "", t.day || "", t.date || "",
-      cl ? cl.name : (t.recipientName || "غير معروف"), itemsDesc,
-      Number(t.billTotal) || 0, Number(t.paid) || 0, t.payMethod || "-",
-      Number(t.remaining) || 0, t.note || ""
-    ]);
-  });
-
-  return jsonFileName;
+function readLatestFile(folder, fileName) {
+  var files = folder.getFilesByName(fileName);
+  if (files.hasNext()) {
+    return files.next().getBlob().getDataAsString();
+  }
+  return "";
 }
 
 function doGet(e) {
-  var sheet = getOrCreateLegacySheet();
+  try {
+    var folder = getBackupFolder();
+    var ss = getMainSpreadsheet();
+    var legacySheet = getOrCreateTab(ss, "بيانات_الحسابات");
 
-  // حفظ عبر GET (متوافق مع النظام الأول)
-  if (e && e.parameter && e.parameter.save_data) {
-    sheet.getRange(1, 1).setValue(e.parameter.save_data);
-    return ContentService.createTextOutput(JSON.stringify({status: "ok"}))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-
-  // جلب منظم للنظام الموحد
-  if (e && e.parameter && e.parameter.action === "restore") {
-    var raw = sheet.getRange(1, 1).getValue();
-    if (raw) {
-      try {
-        var parsed = JSON.parse(raw);
-        var payloadData = (parsed && parsed.data) ? parsed.data : parsed;
+    if (e && e.parameter && e.parameter.action === "restore") {
+      var unifiedStr = readLatestFile(folder, "LATEST_UNIFIED_DB.json");
+      if (unifiedStr) {
         return ContentService.createTextOutput(JSON.stringify({
           status: "success",
-          data: payloadData
+          data: JSON.parse(unifiedStr)
         })).setMimeType(ContentService.MimeType.JSON);
-      } catch (err) {}
-    }
-    return ContentService.createTextOutput(JSON.stringify({
-      status: "error",
-      message: "لا توجد بيانات محفوظة"
-    })).setMimeType(ContentService.MimeType.JSON);
-  }
-
-  // قراءة الحسابات للمزامنة (متوافق مع النظام الأول)
-  var data = sheet.getRange(1, 1).getValue();
-  return ContentService.createTextOutput(data || "{}")
-    .setMimeType(ContentService.MimeType.JSON);
-}
-
-function doPost(e) {
-  try {
-    var sheet = getOrCreateLegacySheet();
-    var rawData = "";
-
-    if (e && e.postData && e.postData.contents) {
-      rawData = e.postData.contents;
-    } else if (e && e.parameter && e.parameter.data) {
-      rawData = e.parameter.data;
+      }
+      var legacyStr = readLatestFile(folder, "LATEST_LEGACY_LEDGER.json") || legacySheet.getRange(1, 1).getValue();
+      if (legacyStr) {
+        var convertedDb = convertLegacyToDb(JSON.parse(legacyStr));
+        return ContentService.createTextOutput(JSON.stringify({
+          status: "success",
+          data: convertedDb
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "error",
+        message: "لا توجد بيانات محفوظة في السحابة بعد"
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    var savedFile = "";
-    if (rawData) {
-      sheet.getRange(1, 1).setValue(rawData);
-      try {
-        var parsed = JSON.parse(rawData);
-        var dbPayload = (parsed && parsed.data) ? parsed.data : parsed;
-        var ts = (parsed && parsed.timestamp) ? parsed.timestamp : new Date().toISOString();
-        if (dbPayload && (Array.isArray(dbPayload.clients) || Array.isArray(dbPayload.transactions))) {
-          savedFile = saveJsonSnapshotAndReports(dbPayload, ts);
-        }
-      } catch (reportErr) {}
+    if (e && e.parameter && e.parameter.save_data) {
+      var incomingLegacy = JSON.parse(e.parameter.save_data);
+      var converted = convertLegacyToDb(incomingLegacy);
+      saveLatestStateFiles(folder, converted, incomingLegacy);
+      if (e.parameter.save_data.length < 49000) {
+        legacySheet.getRange(1, 1).setValue(e.parameter.save_data);
+      }
+      return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
 
-    return ContentService.createTextOutput(JSON.stringify({
-      status: "success",
-      result: "ok",
-      file: savedFile
-    })).setMimeType(ContentService.MimeType.JSON);
+    var latestLegacyStr = readLatestFile(folder, "LATEST_LEGACY_LEDGER.json") || legacySheet.getRange(1, 1).getValue();
+    return ContentService.createTextOutput(latestLegacyStr || "{}")
+      .setMimeType(ContentService.MimeType.JSON);
+
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({
       status: "error",
@@ -651,10 +643,85 @@ function doPost(e) {
   }
 }
 
+function doPost(e) {
+  try {
+    var rawData = "";
+    if (e && e.postData && e.postData.contents) {
+      rawData = e.postData.contents;
+    } else if (e && e.parameter && e.parameter.data) {
+      rawData = e.parameter.data;
+    }
+
+    if (!rawData) {
+      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "لا توجد بيانات" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var parsed = JSON.parse(rawData);
+    var folder = getBackupFolder();
+    var ss = getMainSpreadsheet();
+    var legacySheet = getOrCreateTab(ss, "بيانات_الحسابات");
+
+    var dbObj, legacyObj;
+
+    if (parsed && parsed.data && Array.isArray(parsed.data.clients)) {
+      dbObj = parsed.data;
+      legacyObj = convertDbToLegacy(dbObj);
+    } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      legacyObj = parsed;
+      dbObj = convertLegacyToDb(legacyObj);
+    } else {
+      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "صيغة غير معروفة" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    saveLatestStateFiles(folder, dbObj, legacyObj);
+
+    var legacyJsonStr = JSON.stringify(legacyObj);
+    if (legacyJsonStr.length < 49000) {
+      legacySheet.getRange(1, 1).setValue(legacyJsonStr);
+    }
+
+    updateReadableSheets(ss, dbObj, (parsed && parsed.timestamp) || new Date().toLocaleString());
+
+    return ContentService.createTextOutput(JSON.stringify({ status: "success", result: "ok" }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "error",
+      message: err.toString()
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function updateReadableSheets(ss, db, timestamp) {
+  var clientsSheet = getOrCreateTab(ss, "حسابات_البقالات");
+  clientsSheet.clear();
+  clientsSheet.setRightToLeft(true);
+  clientsSheet.appendRow(["م", "اسم العميل", "رقم الهاتف", "عدد العمليات", "إجمالي عليه", "إجمالي له", "المتبقي (ريال)"]);
+  clientsSheet.getRange(1, 1, 1, 7).setBackground("#1e3a8a").setFontColor("#ffffff").setFontWeight("bold");
+
+  var clients = db.clients || [];
+  var transactions = db.transactions || [];
+  clients.forEach(function(c, idx) {
+    var cTxs = transactions.filter(function(t) { return t.clientId === c.id; });
+    var cSales = 0, cPaid = 0;
+    cTxs.forEach(function(t) {
+      cSales += (Number(t.billTotal) || 0);
+      cPaid += (Number(t.paid) || 0);
+    });
+    clientsSheet.appendRow([idx + 1, c.name, c.phone || "-", cTxs.length, cSales, cPaid, Number(c.balance) || 0]);
+  });
+  clientsSheet.appendRow(["آخر تحديث:", timestamp]);
+}
+
 function grantPermissions() {
-  var s = SpreadsheetApp.create("test_auth");
-  DriveApp.getFileById(s.getId()).setTrashed(true);
-}</pre>
+  var ss = getMainSpreadsheet();
+  var folder = getBackupFolder();
+  Logger.log("تم منح الأذونات بنجاح: " + ss.getName() + " | " + folder.getName());
+}
+</pre>
       </div>
       <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px;">
         <strong style="font-size:0.8rem; color:#0f172a;">خطوات التفعيل في Google Apps Script:</strong>
@@ -4335,7 +4402,14 @@ ${data.description || 'تأكد من التوكن والـ Chat ID'}`);
               time: '',
               type: isCredit ? 'credit' : 'debit',
               amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
-              note: t.note || (t.items && t.items.length ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join(' + ') : getTxTypeTitle(t.type))
+              note: (() => {
+                const itemsText = (t.items && t.items.length)
+                  ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join('، ')
+                  : '';
+                return itemsText
+                  ? (t.note ? `${itemsText} - ${t.note}` : itemsText)
+                  : (t.note || getTxTypeTitle(t.type));
+              })()
             };
           });
         legacyLedger[c.name] = {
