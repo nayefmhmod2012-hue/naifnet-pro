@@ -2578,73 +2578,67 @@ function grantPermissions() {
   }
 
   // رسالة واتساب الإجمالية تتضمن آخر عمليتين قبل الإجمالي
-  function formatTxDetailsForWhatsApp(t) {
-    const lines = [];
+  function formatCompactTxLine(t) {
+    const datePart = extractISODate(t) || t.date || '';
+    const isCredit = (Number(t.paid || 0) > 0) && (Number(t.billTotal || 0) === 0);
+    const amountVal = isCredit ? Number(t.paid || 0) : Math.abs(Number(t.billTotal || 0));
+    const sideWord = isCredit ? 'واصل' : 'عليه';
+
+    let descPart = '';
     if (Array.isArray(t.items) && t.items.length > 0) {
-      t.items.forEach(i => {
-        lines.push(`▫️ ${i.name}: (${i.qty}) × ${Number(i.price || 0).toLocaleString()} = ${Number(i.sub || 0).toLocaleString()} ريال`);
-      });
-    }
-    if (Number(t.billTotal || 0) !== 0) {
-      lines.push(`🔴 عليه: ${Number(t.billTotal || 0).toLocaleString()} ريال`);
-    }
-    if (Number(t.paid || 0) > 0) {
-      lines.push(`🟢 له / واصل ${t.payMethod ? `(${t.payMethod})` : ''}: ${Number(t.paid || 0).toLocaleString()} ريال`);
-    }
-    if (t.serialRange) {
-      lines.push(`🔢 تسلسل: ${t.serialRange}`);
+      descPart = t.items.map(i => `${i.name} (${i.qty}×${Number(i.price || 0).toLocaleString()})`).join('، ');
     }
     if (t.note) {
-      lines.push(`📝 البيان: ${t.note}`);
+      descPart = descPart ? `${descPart} - ${t.note}` : t.note;
     }
-    return lines;
+    if (!descPart) {
+      descPart = isCredit ? (t.payMethod ? `واصل (${t.payMethod})` : 'واصل') : getTxTypeTitle(t.type);
+    }
+
+    return `• ${datePart} | ${descPart}: ${amountVal.toLocaleString()} ريال (${sideWord})`;
   }
 
   function shareStatementWhatsApp(mode) {
     const client = db.clients.find(c => c.id === activeStatementClientId);
     if (!client) return;
-    const txs = db.transactions.filter(t => t.clientId === client.id);
-    const copyTime = getFormattedNow();
+    const txs = db.transactions.filter(t => t.clientId === client.id).slice().reverse();
+    const copyTime = new Date().toLocaleString('ar-YE');
     const netTitle = db.settings.networkTitle || 'شبكة نائف نت اللاسلكية';
 
     let sumBills = 0, sumPaid = 0;
-    txs.forEach(t => { sumBills += (t.billTotal || 0); sumPaid += (t.paid || 0); });
+    txs.forEach(t => { sumBills += (Number(t.billTotal) || 0); sumPaid += (Number(t.paid) || 0); });
 
-    const phoneLine = client.phone ? `\n📞 الرقم: ${client.phone}` : '';
-    let text = `*🌐 ${netTitle}*\n`;
-    text += mode === 'summary' ? `*ملخص كشف حساب (إجمالي)*\n` : `*كشف حساب تفصيلي شامل*\n`;
-    text += `👤 العميل: ${client.name}${phoneLine}\n`;
-    text += `🕒 وقت وتاريخ النسخ: ${copyTime}\n`;
-    text += `================================\n`;
+    const phoneLine = client.phone ? `\nالجوال: ‏‪${client.phone}‬‏` : '';
+    let text = mode === 'summary'
+      ? `*ملخص كشف حساب - ${netTitle}*\n`
+      : `*كشف حساب تفصيلي - ${netTitle}*\n`;
+    text += `العميل: *${client.name}*${phoneLine}\n`;
+    text += `وقت النسخ: ${copyTime}\n`;
+    text += `-------------------------\n`;
 
     if (mode === 'summary') {
       if (txs.length > 0) {
-        const lastTwo = txs.slice(0, 2);
-        text += `*آخر ${lastTwo.length === 1 ? 'عملية' : 'عمليتين'} وتفاصيلها:*\n`;
-        lastTwo.forEach((t, idx) => {
-          text += `${idx + 1}) 📅 ${t.day ? t.day + ' ' : ''}${t.date}\n`;
-          const detailLines = formatTxDetailsForWhatsApp(t);
-          detailLines.forEach(dl => {
-            text += `   ${dl}\n`;
-          });
+        const lastTwo = txs.slice(-2);
+        lastTwo.forEach(t => {
+          text += `${formatCompactTxLine(t)}\n`;
         });
-        text += `--------------------------------\n`;
+        text += `-------------------------\n`;
       }
-      text += `📦 إجمالي المسحوبات والآجل: ${sumBills.toLocaleString()} ريال\n`;
-      text += `✅ إجمالي المسدد (الواصل): ${sumPaid.toLocaleString()} ريال\n`;
-      text += `💰 *الرصيد المتبقي حالياً:* ${(client.balance || 0).toLocaleString()} ريال\n`;
+      text += `الإجمالي (عليه): ${sumBills.toLocaleString()} ريال\n`;
+      text += `الواصل (له): ${sumPaid.toLocaleString()} ريال\n`;
+      text += `*الباقي عليه: ${(Number(client.balance) || 0).toLocaleString()} ريال*\n`;
     } else {
-      txs.forEach((t, idx) => {
-        text += `*${idx + 1}) 📅 ${t.day ? t.day + ' ' : ''}${t.date}*\n`;
-        const detailLines = formatTxDetailsForWhatsApp(t);
-        detailLines.forEach(dl => {
-          text += `   ${dl}\n`;
-        });
-        text += `   ⚠️ المتبقي بعد الحركة: ${Number(t.remaining || 0).toLocaleString()} ريال\n`;
-        text += `--------------------------------\n`;
+      txs.forEach(t => {
+        text += `${formatCompactTxLine(t)}\n`;
       });
-      text += `*💰 صافي الرصيد المتبقي:* ${(client.balance || 0).toLocaleString()} ريال\n`;
+      text += `-------------------------\n`;
+      text += `الإجمالي (عليه): ${sumBills.toLocaleString()} ريال\n`;
+      text += `الواصل (له): ${sumPaid.toLocaleString()} ريال\n`;
+      text += `*الباقي عليه: ${(Number(client.balance) || 0).toLocaleString()} ريال*\n`;
     }
+
+    text += `-------------------------\n`;
+    text += `_شكراً لتعاملكم معنا_`;
 
     navigator.clipboard.writeText(text).catch(() => {});
     openWhatsAppLink(client.phone, text);

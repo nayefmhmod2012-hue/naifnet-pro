@@ -1,4 +1,4 @@
-const CACHE_NAME = 'naifnet-accounting-v17';
+const CACHE_NAME = 'naifnet-accounting-v18';
 const ASSETS = [
   './',
   './index.html',
