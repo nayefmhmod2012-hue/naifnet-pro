@@ -916,6 +916,15 @@ function grantPermissions() {
       <button type="button" class="filter-pill-btn" onclick="setClientFilter('settled', this)">خالصين (0)</button>
       <button type="button" class="filter-pill-btn" onclick="setClientFilter('stale', this)">متأخرين عن السداد ⚠️</button>
     </div>
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:6px 8px; margin-bottom:8px;">
+      <label for="clientSortSelect" style="margin:0; font-size:0.76rem; font-weight:800; color:#1e3a8a; white-space:nowrap;">🔃 ترتيب القائمة:</label>
+      <select id="clientSortSelect" style="margin:0; max-width:220px; padding:5px 8px; font-size:0.78rem; font-weight:800; color:#0f172a;" onchange="onClientSortSelectChange()">
+        <option value="default" selected>الافتراضي</option>
+        <option value="debt">💰 الأعلى ديناً</option>
+        <option value="recent">🕒 الأحدث تاريخاً</option>
+        <option value="alpha">🔤 أبجدي</option>
+      </select>
+    </div>
     <div id="clientsLedgerList"></div>
   </div>
 
@@ -1339,6 +1348,7 @@ function grantPermissions() {
   let lastEntryClientName = '';
   let editingTxId = null;
   let clientFilterMode = 'all';
+  let clientSortMode = 'default';
   const daysOfWeek = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 
   function updateLiveClock() {
@@ -1361,8 +1371,8 @@ function grantPermissions() {
     }
   }
   setInterval(updateLiveClock, 1000);
-  window.addEventListener('online', updateAppStatusBadge);
-  window.addEventListener('offline', updateAppStatusBadge);
+  window.addEventListener('online', () => { updateAppStatusBadge(); refreshConnectionBadges(); });
+  window.addEventListener('offline', () => { updateAppStatusBadge(); refreshConnectionBadges(); });
 
   // ترحيل تلقائي لبيانات الملف القديم (naif_net_ledger) إن وجدت ولم تُدمج بعد
   function migrateLegacyLedgerIfFound() {
@@ -1442,6 +1452,11 @@ function grantPermissions() {
           settings: { ...db.settings, ...(parsed.settings || {}) }
         };
       } catch(e) {}
+    }
+
+    // إزالة أي حركة وهمية بعنوان "رصيد افتتاحي سابق" من السجل وإبقاء رصيد العميل كما هو
+    if (Array.isArray(db.transactions) && db.transactions.length > 0) {
+      db.transactions = db.transactions.filter(t => !(t.note === 'رصيد افتتاحي سابق' && (!t.items || t.items.length === 0) && (Number(t.paid) || 0) === 0));
     }
 
     // استيراد بياناتك القديمة من naif_net_ledger تلقائياً إن وجدت
@@ -1678,6 +1693,7 @@ function grantPermissions() {
     if (db.settings.lastBackup) {
       document.getElementById('lastBackupTime').innerText = `آخر مزامنة: ${db.settings.lastBackup}`;
     }
+    refreshConnectionBadges();
   }
 
   // ================= 1. الفواتير والسندات + فاتورة التفاصيل + كشف اليسار =================
@@ -2379,6 +2395,33 @@ function grantPermissions() {
     return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
   }
 
+  function onClientSortSelectChange() {
+    const sel = document.getElementById('clientSortSelect');
+    clientSortMode = sel ? sel.value : 'default';
+    renderClientsList();
+  }
+
+  function setClientSort(mode) {
+    clientSortMode = mode || 'default';
+    const sel = document.getElementById('clientSortSelect');
+    if (sel) sel.value = clientSortMode;
+    renderClientsList();
+  }
+
+  function getClientLatestTxTimestamp(clientId) {
+    const cTxs = db.transactions.filter(t => t.clientId === clientId);
+    if (cTxs.length === 0) return 0;
+    let latest = 0;
+    cTxs.forEach(t => {
+      const iso = extractISODate(t);
+      const parsedDate = iso ? new Date(iso).getTime() : 0;
+      const idNum = Number((t.id || '').replace(/\D/g, '')) || 0;
+      const score = parsedDate > 0 ? parsedDate + (idNum % 86400000) : idNum;
+      if (score > latest) latest = score;
+    });
+    return latest;
+  }
+
   function renderClientsList() {
     const query = (document.getElementById('searchClientInput').value || '').toLowerCase();
     const listEl = document.getElementById('clientsLedgerList');
@@ -2397,6 +2440,14 @@ function grantPermissions() {
         const days = getDaysSinceLastPayment(c.id);
         return days === null || days >= staleLimit;
       });
+    }
+
+    if (clientSortMode === 'debt') {
+      filtered.sort((a, b) => (Number(b.balance) || 0) - (Number(a.balance) || 0));
+    } else if (clientSortMode === 'recent') {
+      filtered.sort((a, b) => getClientLatestTxTimestamp(b.id) - getClientLatestTxTimestamp(a.id));
+    } else if (clientSortMode === 'alpha') {
+      filtered.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
     }
 
     if (filtered.length === 0) {
@@ -2484,8 +2535,13 @@ function grantPermissions() {
         bodyHtml = `<div style="color:var(--success); font-weight:800;">📥 سند قبض (${t.payMethod || ''}): ${t.paid.toLocaleString()} ريال</div>`;
       } else if (isLoan) {
         bodyHtml = `<div style="color:var(--danger); font-weight:800;">💵 سند نقدي (آجل على الحساب): ${t.billTotal.toLocaleString()} ريال</div>`;
+      } else if (t.type === 'normal') {
+        const sideLabel = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0
+          ? `🟢 له / واصل: ${(Number(t.paid) || 0).toLocaleString()} ريال`
+          : `🔴 عليه: ${(Number(t.billTotal) || 0).toLocaleString()} ريال`;
+        bodyHtml = `<div style="font-weight:800;">• ${sideLabel}</div>`;
       } else {
-        bodyHtml = '<div>• رصيد افتتاحي سابق</div>';
+        bodyHtml = `<div>• ${getTxTypeTitle(t.type)}</div>`;
       }
 
       return `
@@ -3023,24 +3079,7 @@ function grantPermissions() {
     db.clients.push(newClient);
 
     if (initBal !== 0) {
-      const vNo = Number(db.settings.nextVoucherNo) || 1001;
-      db.settings.nextVoucherNo = vNo + 1;
-      db.transactions.push({
-        id: 'tx_' + Date.now(),
-        voucherNo: vNo,
-        clientId: newClient.id,
-        type: 'sale',
-        isoDate: getTodayISO(),
-        date: getFormattedNow(),
-        day: document.getElementById('invDay').value,
-        items: [],
-        billTotal: initBal,
-        oldBalance: 0,
-        grandTotal: initBal,
-        paid: 0,
-        remaining: initBal,
-        note: 'رصيد افتتاحي سابق'
-      });
+      newClient.balance = initBal;
     }
 
     document.getElementById('newClientName').value = '';
@@ -3425,8 +3464,34 @@ function grantPermissions() {
   // ================= المزامنة السحابية المستقلة (Google Drive لحالها + Telegram لحالها) =================
   function setBadge(elId, text, type) {
     const el = document.getElementById(elId);
+    if (!el) return;
     el.innerText = text;
     el.className = 'status-pill ' + (type === 'ok' ? 'pill-ok' : type === 'err' ? 'pill-err' : 'pill-wait');
+  }
+
+  function refreshConnectionBadges() {
+    const hasGoogleUrl = Boolean((db.settings.webhookUrl || '').trim());
+    const hasTgCreds = Boolean((db.settings.tgToken || '').trim() && (db.settings.tgChatId || '').trim());
+
+    if (!hasGoogleUrl) {
+      setBadge('googleSyncBadge', 'Google: غير مربوط', 'err');
+    } else if (!navigator.onLine) {
+      setBadge('googleSyncBadge', 'Google: مربوط (أوفلاين)', 'wait');
+    } else if (db.settings.lastBackup) {
+      setBadge('googleSyncBadge', 'Google: مربوط (مزامنة سابقة)', 'ok');
+    } else {
+      setBadge('googleSyncBadge', 'Google: مربوط (بانتظار المزامنة)', 'wait');
+    }
+
+    if (!hasTgCreds) {
+      setBadge('tgSyncBadge', 'Telegram: غير مربوط', 'err');
+    } else if (!navigator.onLine) {
+      setBadge('tgSyncBadge', 'Telegram: مربوط (أوفلاين)', 'wait');
+    } else if (db.settings.lastBackup) {
+      setBadge('tgSyncBadge', 'Telegram: مربوط (نشط)', 'ok');
+    } else {
+      setBadge('tgSyncBadge', 'Telegram: مربوط (بانتظار الإرسال)', 'wait');
+    }
   }
 
   async function syncGoogleDriveOnly(showAlert) {
