@@ -1543,6 +1543,7 @@ function grantPermissions() {
       if (migratedCount > 0) {
         db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
         localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
+    if (typeof mirrorDataToLegacyKeys === 'function') mirrorDataToLegacyKeys();
       }
       return migratedCount;
     } catch (e) {
@@ -4311,6 +4312,160 @@ ${data.description || 'تأكد من التوكن والـ Chat ID'}`);
     sendElementPdfToTelegram('statementCaptureArea', 'كشف_حساب');
   }
 
+
+
+  // ================= جسر المزامنة الموحدة مع ملف النظام الأول =================
+  function getUnifiedCloudUrl() {
+    return (db.settings.webhookUrl || localStorage.getItem('naif_net_cloud_url') || '').trim();
+  }
+
+  function mirrorDataToLegacyKeys() {
+    try {
+      const legacyLedger = {};
+      db.clients.forEach(c => {
+        const txs = db.transactions
+          .filter(t => t.clientId === c.id)
+          .slice()
+          .reverse()
+          .map(t => {
+            const isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
+            return {
+              id: Number(String(t.id || '').replace(/\D/g, '')) || Date.now(),
+              date: extractISODate(t) || getTodayISO(),
+              time: '',
+              type: isCredit ? 'credit' : 'debit',
+              amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
+              note: t.note || (t.items && t.items.length ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join(' + ') : getTxTypeTitle(t.type))
+            };
+          });
+        legacyLedger[c.name] = {
+          phone: c.phone || '',
+          transactions: txs
+        };
+      });
+      localStorage.setItem('naif_net_ledger', JSON.stringify(legacyLedger));
+      if (db.settings.webhookUrl) localStorage.setItem('naif_net_cloud_url', db.settings.webhookUrl);
+      if (db.settings.tgToken) localStorage.setItem('naif_net_tg_token', db.settings.tgToken);
+      if (db.settings.tgChatId) localStorage.setItem('naif_net_tg_chatid', db.settings.tgChatId);
+    } catch (e) {}
+  }
+
+  async function syncWithFirstAppCloud(showAlert = true) {
+    const url = getUnifiedCloudUrl();
+    if (!url) {
+      setBadge('googleSyncBadge', 'Google: غير مربوط', 'err');
+      if (showAlert) openCloudModal('settings');
+      return;
+    }
+    if (!navigator.onLine) {
+      setBadge('googleSyncBadge', 'Google: مربوط (أوفلاين)', 'wait');
+      if (showAlert) alert('📴 لا يوجد اتصال بالإنترنت حالياً، التعديلات محفوظة محلياً.');
+      return;
+    }
+
+    setBadge('googleSyncBadge', 'Google: جاري المزامنة...', 'wait');
+    const nowStr = getFormattedNow();
+    mirrorDataToLegacyKeys();
+
+    try {
+      const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'nocache=' + Date.now();
+      const res = await fetch(fetchUrl);
+      const rawText = await res.text();
+      if (rawText && rawText.trim() && rawText.trim() !== '{}') {
+        try {
+          const parsed = JSON.parse(rawText);
+          const payload = (parsed && parsed.status === 'success' && parsed.data)
+            ? parsed.data
+            : ((parsed && parsed.data) ? parsed.data : parsed);
+
+          if (payload && parsed.status !== 'error' && typeof payload === 'object' && !Array.isArray(payload)) {
+            if (Array.isArray(payload.clients) || Array.isArray(payload.transactions)) {
+              (payload.cards || []).forEach(cc => {
+                if (!db.cards.some(lc => lc.name === cc.name)) db.cards.push(cc);
+              });
+              const idMap = {};
+              (payload.clients || []).forEach(cc => {
+                const byId = db.clients.find(lc => lc.id === cc.id);
+                const byName = db.clients.find(lc => lc.name.trim() === String(cc.name || '').trim());
+                if (byId) {
+                  idMap[cc.id] = byId.id;
+                  if (!byId.phone && cc.phone) byId.phone = cc.phone;
+                } else if (byName) {
+                  idMap[cc.id] = byName.id;
+                  if (!byName.phone && cc.phone) byName.phone = cc.phone;
+                } else {
+                  db.clients.push({ ...cc });
+                  idMap[cc.id] = cc.id;
+                }
+              });
+              (payload.transactions || []).forEach(ct => {
+                if (!db.transactions.some(lt => lt.id === ct.id)) {
+                  db.transactions.push({ ...ct, clientId: idMap[ct.clientId] || ct.clientId });
+                }
+              });
+              db.clients.forEach(c => recalculateClientBalance(c.id));
+            } else {
+              Object.keys(payload).forEach(custName => {
+                const entry = payload[custName];
+                if (!entry || !Array.isArray(entry.transactions)) return;
+                let client = db.clients.find(c => c.name.trim() === custName.trim());
+                if (!client) {
+                  client = { id: 'cl_cld_' + Date.now() + '_' + Math.floor(Math.random()*999), name: custName.trim(), phone: entry.phone || '', balance: 0 };
+                  db.clients.push(client);
+                } else if (!client.phone && entry.phone) {
+                  client.phone = entry.phone;
+                }
+                entry.transactions.forEach(lt => {
+                  const txId = 'cld_tx_' + (lt.id || (lt.date + '_' + lt.amount + '_' + custName));
+                  if (!db.transactions.some(t => t.id === txId)) {
+                    const isDebit = lt.type === 'debit';
+                    const amt = Number(lt.amount) || 0;
+                    db.transactions.push({
+                      id: txId,
+                      voucherNo: Number(db.settings.nextVoucherNo) || 1001,
+                      clientId: client.id,
+                      type: isDebit ? 'details' : 'payment',
+                      isoDate: lt.date || getTodayISO(),
+                      date: lt.date ? (lt.time ? `${lt.date} (${lt.time})` : lt.date) : nowStr,
+                      day: getDayNameFromISO(lt.date),
+                      items: [],
+                      billTotal: isDebit ? amt : 0,
+                      oldBalance: 0,
+                      grandTotal: 0,
+                      paid: isDebit ? 0 : amt,
+                      payMethod: isDebit ? '' : 'نقداً',
+                      remaining: 0,
+                      serialRange: '',
+                      note: lt.note || ''
+                    });
+                    db.settings.nextVoucherNo = (Number(db.settings.nextVoucherNo) || 1001) + 1;
+                  }
+                });
+                recalculateClientBalance(client.id);
+              });
+            }
+          }
+        } catch (e) {}
+      }
+
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ timestamp: nowStr, data: db })
+      });
+
+      db.settings.lastBackup = nowStr;
+      localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
+      mirrorDataToLegacyKeys();
+      setBadge('googleSyncBadge', 'Google: ✅ تمت المزامنة', 'ok');
+      document.getElementById('lastBackupTime').innerText = `آخر مزامنة: ${nowStr}`;
+      renderAll();
+      if (showAlert) alert(`✅ تمت المزامنة الموحدة مع السحابة بنجاح!\n🕒 ${nowStr}`);
+    } catch (e) {
+      setBadge('googleSyncBadge', 'Google: ❌ خطأ اتصال', 'err');
+      if (showAlert) alert('❌ تعذر الاتصال بالسحابة حالياً، البيانات محفوظة محلياً.');
+    }
+  }
 
 </script>
 </body>
