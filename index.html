@@ -455,7 +455,7 @@
     var clientsSheet = getOrCreateSheet(ss, "حسابات_البقالات");
     clientsSheet.clear();
     clientsSheet.setRightToLeft(true);
-    var clientHeaders = ["م", "اسم البقالة / العميل", "رقم الهاتف", "عدد العمليات", "إجمالي المسحوبات والآجل", "إجمالي المسدد (الواصل)", "الرصيد المتبقي (ريال)"];
+    var clientHeaders = ["م", "اسم العميل", "رقم الهاتف", "عدد العمليات", "إجمالي المسحوبات والآجل", "إجمالي المسدد (الواصل)", "الرصيد المتبقي (ريال)"];
     clientsSheet.appendRow(clientHeaders);
     styleHeaderRow(clientsSheet, clientHeaders.length, "#1e3a8a");
 
@@ -487,7 +487,7 @@
     var txSheet = getOrCreateSheet(ss, "سجل_العمليات");
     txSheet.clear();
     txSheet.setRightToLeft(true);
-    var txHeaders = ["رقم السند", "نوع الحركة", "اليوم", "التاريخ والوقت", "اسم البقالة", "البيان / التفاصيل", "المضاف (ريال)", "الواصل (ريال)", "طريقة السداد", "المتبقي (ريال)", "ملاحظات"];
+    var txHeaders = ["رقم السند", "نوع الحركة", "اليوم", "التاريخ والوقت", "اسم العميل", "البيان / التفاصيل", "المضاف (ريال)", "الواصل (ريال)", "طريقة السداد", "المتبقي (ريال)", "ملاحظات"];
     txSheet.appendRow(txHeaders);
     styleHeaderRow(txSheet, txHeaders.length, "#0f172a");
 
@@ -708,7 +708,7 @@ function grantPermissions() {
 
         <div class="grid-2">
           <div>
-            <label id="invClientLabel">البقالة / المستلم (اكتب أو اختر):</label>
+            <label id="invClientLabel">العميل / المستلم (اكتب أو اختر):</label>
             <input type="text" id="invClientInput" list="clientsDataList" placeholder="اضغط للاختيار أو اكتب..." oninput="onClientInputChange()" autocomplete="off">
             <datalist id="clientsDataList"></datalist>
           </div>
@@ -783,7 +783,7 @@ function grantPermissions() {
         </div>
 
         <div class="summary-row" id="invDiscountRow">
-          <span>خصم / عمولة البقالة (%):</span>
+          <span>خصم / عمولة العميل (%):</span>
           <input type="number" id="invDiscountPercent" value="0" min="0" max="100" oninput="calcInvoice()">
         </div>
 
@@ -1242,7 +1242,7 @@ function grantPermissions() {
   <div class="card">
     <h3 class="card-title">🏪 إدارة البقالات وسقف الدين</h3>
     <div class="grid-2">
-      <div><label>اسم البقالة / العميل:</label><input type="text" id="newClientName" placeholder="مثال: بقالة نائف"></div>
+      <div><label>اسم العميل:</label><input type="text" id="newClientName" placeholder="مثال: بقالة نائف"></div>
       <div><label>رقم الهاتف (واتساب):</label><input type="tel" id="newClientPhone" placeholder="77xxxxxxx"></div>
     </div>
     <div><label>رصيد افتتاحي سابق (اختياري):</label><input type="number" id="newClientInitBal" value="0"></div>
@@ -1797,7 +1797,7 @@ function grantPermissions() {
 
     document.getElementById('invClientLabel').innerText = (type === 'free')
       ? 'المستلم (صاحب البرج / الموقع):'
-      : 'البقالة / المستلم (اكتب أو اختر):';
+      : 'العميل / المستلم (اكتب أو اختر):';
 
     if (type === 'return') document.getElementById('invBillLabel').innerText = '🟢 له (قيمة الكروت المرتجعة):';
     else if (type === 'loan') document.getElementById('invBillLabel').innerText = '🔴 عليه (مبلغ نقدي آجل):';
@@ -1857,7 +1857,7 @@ function grantPermissions() {
     let d = 0, cr = 0;
     txs.forEach(t => { d += (t.billTotal || 0); cr += (t.paid || 0); });
 
-    document.getElementById('entry-stmt-name').innerText = `🏪 ${client.name}`;
+    document.getElementById('entry-stmt-name').innerText = `👤 ${client.name}`;
     document.getElementById('entry-stmt-phone').innerText = client.phone || 'غير مسجل';
     document.getElementById('entry-stmt-net').innerText = `${(client.balance || 0).toLocaleString()} ريال`;
     document.getElementById('entry-stmt-debit').innerText = d.toLocaleString() + ' ريال';
@@ -2260,7 +2260,7 @@ function grantPermissions() {
     const headerTitle = `*${getTxTypeTitle(totals.txType)}*`;
     let text = `*🌐 ${netTitle}*\n`;
     text += `${headerTitle} | *رقم #${voucherNo}*\n`;
-    text += `🏪 البقالة / المستلم: ${name}\n`;
+    text += `👤 العميل / المستلم: ${name}\n`;
     text += `📅 ${day} - ${dt}\n`;
     text += `--------------------------------\n`;
 
@@ -2471,7 +2471,7 @@ function grantPermissions() {
       return `
         <div class="client-item ${isOver ? 'over-limit' : ''}">
           <div class="client-header">
-            <span class="client-name">🏪 ${c.name} ${isOver ? '⚠️' : ''}</span>
+            <span class="client-name">👤 ${c.name} ${isOver ? '⚠️' : ''}</span>
             <span class="client-bal">${bal.toLocaleString()} ريال</span>
           </div>
           <div style="font-size:0.78rem; color:#64748b; margin-bottom:6px;">
@@ -2498,7 +2498,7 @@ function grantPermissions() {
     document.getElementById('qvDateTime').value = getNowInputISO();
     onQuickVoucherTypeChange();
 
-    document.getElementById('stmtClientName').innerText = `🏪 ${client.name}`;
+    document.getElementById('stmtClientName').innerText = `👤 ${client.name}`;
     document.getElementById('stmtClientPhone').innerText = `📞 ${client.phone || 'غير مسجل'}`;
     document.getElementById('stmtClientBalance').innerText = `${(client.balance || 0).toLocaleString()} ريال`;
 
@@ -2578,30 +2578,55 @@ function grantPermissions() {
   }
 
   // رسالة واتساب الإجمالية تتضمن آخر عمليتين قبل الإجمالي
+  function formatTxDetailsForWhatsApp(t) {
+    const lines = [];
+    if (Array.isArray(t.items) && t.items.length > 0) {
+      t.items.forEach(i => {
+        lines.push(`▫️ ${i.name}: (${i.qty}) × ${Number(i.price || 0).toLocaleString()} = ${Number(i.sub || 0).toLocaleString()} ريال`);
+      });
+    }
+    if (Number(t.billTotal || 0) !== 0) {
+      lines.push(`🔴 عليه: ${Number(t.billTotal || 0).toLocaleString()} ريال`);
+    }
+    if (Number(t.paid || 0) > 0) {
+      lines.push(`🟢 له / واصل ${t.payMethod ? `(${t.payMethod})` : ''}: ${Number(t.paid || 0).toLocaleString()} ريال`);
+    }
+    if (t.serialRange) {
+      lines.push(`🔢 تسلسل: ${t.serialRange}`);
+    }
+    if (t.note) {
+      lines.push(`📝 البيان: ${t.note}`);
+    }
+    return lines;
+  }
+
   function shareStatementWhatsApp(mode) {
     const client = db.clients.find(c => c.id === activeStatementClientId);
     if (!client) return;
     const txs = db.transactions.filter(t => t.clientId === client.id);
     const copyTime = getFormattedNow();
     const netTitle = db.settings.networkTitle || 'شبكة نائف نت اللاسلكية';
-    const support = db.settings.supportPhones || '777666165 - 736661655';
 
     let sumBills = 0, sumPaid = 0;
     txs.forEach(t => { sumBills += (t.billTotal || 0); sumPaid += (t.paid || 0); });
 
+    const phoneLine = client.phone ? `\n📞 الرقم: ${client.phone}` : '';
     let text = `*🌐 ${netTitle}*\n`;
     text += mode === 'summary' ? `*ملخص كشف حساب (إجمالي)*\n` : `*كشف حساب تفصيلي شامل*\n`;
-    text += `🏪 البقالة: ${client.name}\n`;
+    text += `👤 العميل: ${client.name}${phoneLine}\n`;
     text += `🕒 وقت وتاريخ النسخ: ${copyTime}\n`;
     text += `================================\n`;
 
     if (mode === 'summary') {
       if (txs.length > 0) {
         const lastTwo = txs.slice(0, 2);
-        text += `*آخر ${lastTwo.length === 1 ? 'عملية' : 'عمليتين'}:*\n`;
-        lastTwo.forEach(t => {
-          const amt = t.billTotal !== 0 ? `${t.billTotal.toLocaleString()} ريال (عليه)` : `${t.paid.toLocaleString()} ريال (واصل)`;
-          text += `• سند #${t.voucherNo || ''} | ${t.date}: ${amt}\n`;
+        text += `*آخر ${lastTwo.length === 1 ? 'عملية' : 'عمليتين'} وتفاصيلها:*\n`;
+        lastTwo.forEach((t, idx) => {
+          text += `${idx + 1}) 📅 ${t.day ? t.day + ' ' : ''}${t.date}\n`;
+          const detailLines = formatTxDetailsForWhatsApp(t);
+          detailLines.forEach(dl => {
+            text += `   ${dl}\n`;
+          });
         });
         text += `--------------------------------\n`;
       }
@@ -2610,21 +2635,16 @@ function grantPermissions() {
       text += `💰 *الرصيد المتبقي حالياً:* ${(client.balance || 0).toLocaleString()} ريال\n`;
     } else {
       txs.forEach((t, idx) => {
-        const typeTag = `(${getTxTypeTitle(t.type)})`;
-        text += `*سند #${t.voucherNo || (idx + 1)} | ${t.day} ${t.date}* ${typeTag}\n`;
-        t.items.forEach(i => {
-          text += `   ▫️ ${i.name}: (${i.qty}) × ${i.price} = ${i.sub.toLocaleString()}\n`;
+        text += `*${idx + 1}) 📅 ${t.day ? t.day + ' ' : ''}${t.date}*\n`;
+        const detailLines = formatTxDetailsForWhatsApp(t);
+        detailLines.forEach(dl => {
+          text += `   ${dl}\n`;
         });
-        text += `   💵 المضاف: ${t.billTotal.toLocaleString()} | ✅ الواصل ${t.payMethod ? `(${t.payMethod})` : ''}: ${t.paid.toLocaleString()} | ⚠️ المتبقي: ${t.remaining.toLocaleString()}\n`;
-        if (t.serialRange) text += `   🔢 تسلسل: ${t.serialRange}\n`;
-        if (t.note) text += `   📝 البيان: ${t.note}\n`;
+        text += `   ⚠️ المتبقي بعد الحركة: ${Number(t.remaining || 0).toLocaleString()} ريال\n`;
         text += `--------------------------------\n`;
       });
       text += `*💰 صافي الرصيد المتبقي:* ${(client.balance || 0).toLocaleString()} ريال\n`;
     }
-    text += `================================\n`;
-    text += `📞 للتواصل: ${support}\n`;
-    text += `💻 برمجة: المهندس نائف الصراري`;
 
     navigator.clipboard.writeText(text).catch(() => {});
     openWhatsAppLink(client.phone, text);
