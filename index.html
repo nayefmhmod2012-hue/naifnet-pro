@@ -3240,7 +3240,77 @@ function grantPermissions() {
     return null;
   }
 
-  async function buildMultiPageA4Pdf(sourceCanvas, rowRangesPx = []) {
+  function getActiveStatementTotalsSnapshot() {
+    if (!activeStatementClientId) return null;
+    const client = db.clients.find(c => c.id === activeStatementClientId);
+    if (!client) return null;
+    const txs = db.transactions.filter(t => t.clientId === client.id);
+    let sumBills = 0, sumPaid = 0;
+    txs.forEach(t => { sumBills += (Number(t.billTotal) || 0); sumPaid += (Number(t.paid) || 0); });
+    const rem = Number(client.balance) || 0;
+    return {
+      name: client.name || '',
+      billsText: sumBills.toLocaleString() + ' ريال',
+      paidText: sumPaid.toLocaleString() + ' ريال',
+      remText: rem.toLocaleString() + ' ريال'
+    };
+  }
+
+  function renderPdfRunningTotalsBannerCanvas(srcW, snap, pageIndex, totalPages) {
+    const bannerH = Math.max(66, Math.round(srcW * 0.068));
+    const c = document.createElement('canvas');
+    c.width = srcW;
+    c.height = bannerH;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(0, 0, srcW, bannerH);
+
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = Math.max(2, Math.round(srcW * 0.002));
+    ctx.strokeRect(1, 1, srcW - 2, bannerH - 2);
+
+    const colW = srcW / 3;
+    const padX = Math.round(srcW * 0.02);
+    const labelFontSize = Math.max(15, Math.round(bannerH * 0.24));
+    const valFontSize = Math.max(18, Math.round(bannerH * 0.34));
+
+    const cols = [
+      { label: 'المسحوبات والآجل', val: snap.billsText, color: '#1e3a8a', idx: 0 },
+      { label: 'المسدد (الواصل)', val: snap.paidText, color: '#15803d', idx: 1 },
+      { label: 'صافي المتبقي', val: snap.remText, color: '#dc2626', idx: 2 }
+    ];
+
+    cols.forEach((col, i) => {
+      if (i > 0) {
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.beginPath();
+        ctx.moveTo(i * colW, Math.round(bannerH * 0.14));
+        ctx.lineTo(i * colW, Math.round(bannerH * 0.86));
+        ctx.stroke();
+      }
+      const centerX = (i * colW) + (colW / 2);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#475569';
+      ctx.font = `700 ${labelFontSize}px Cairo, Tahoma, sans-serif`;
+      ctx.fillText(col.label, centerX, Math.round(bannerH * 0.31));
+
+      ctx.fillStyle = col.color;
+      ctx.font = `900 ${valFontSize}px Cairo, Tahoma, sans-serif`;
+      ctx.fillText(col.val, centerX, Math.round(bannerH * 0.69));
+    });
+
+    const pgFontSize = Math.max(12, Math.round(bannerH * 0.19));
+    ctx.fillStyle = '#64748b';
+    ctx.font = `700 ${pgFontSize}px Cairo, Tahoma, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`صفحة ${pageIndex + 1} من ${totalPages}`, padX, Math.round(bannerH * 0.18));
+
+    return c;
+  }
+
+  async function buildMultiPageA4Pdf(sourceCanvas, rowRangesPx = [], stmtTotalsSnap = null) {
     const pageW = 595.28;
     const pageH = 841.89;
     const marginPt = 18;
@@ -3274,16 +3344,30 @@ function grantPermissions() {
     const pageEntries = [];
     for (let p = 0; p < numPages; p++) {
       const { sy, sh } = slices[p];
+      const bannerCanvas = stmtTotalsSnap ? renderPdfRunningTotalsBannerCanvas(srcW, stmtTotalsSnap, p, numPages) : null;
+      const bannerPxH = bannerCanvas ? bannerCanvas.height : 0;
+      const maxBannerPt = bannerCanvas ? (bannerPxH / srcW) * contentW : 0;
+      const availContentH = Math.max(10, contentH - maxBannerPt - (bannerCanvas ? 4 : 0));
+      const scalePtPerPx = Math.min(contentW / srcW, availContentH / sh);
+      const drawW = srcW * scalePtPerPx;
+      const drawH = sh * scalePtPerPx;
+
       const pageCanvas = document.createElement('canvas');
       pageCanvas.width = srcW;
-      pageCanvas.height = sh;
+      pageCanvas.height = sh + bannerPxH;
       const pctx = pageCanvas.getContext('2d');
       pctx.fillStyle = '#ffffff';
-      pctx.fillRect(0, 0, srcW, sh);
-      pctx.drawImage(sourceCanvas, 0, sy, srcW, sh, 0, 0, srcW, sh);
+      pctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
 
-      const imgData = pctx.getImageData(0, 0, srcW, sh).data;
-      const rgbBytes = new Uint8Array(srcW * sh * 3);
+      let curY = 0;
+      if (bannerCanvas) {
+        pctx.drawImage(bannerCanvas, 0, 0);
+        curY += bannerPxH;
+      }
+      pctx.drawImage(sourceCanvas, 0, sy, srcW, sh, 0, curY, srcW, sh);
+
+      const imgData = pctx.getImageData(0, 0, pageCanvas.width, pageCanvas.height).data;
+      const rgbBytes = new Uint8Array(pageCanvas.width * pageCanvas.height * 3);
       let j = 0;
       for (let i = 0; i < imgData.length; i += 4) {
         const alpha = imgData[i + 3] / 255;
@@ -3292,20 +3376,24 @@ function grantPermissions() {
         rgbBytes[j++] = Math.round(imgData[i + 2] * alpha + 255 * (1 - alpha));
       }
 
-      const deflated = await deflateBytes(rgbBytes);
-      const drawH = (sh / srcW) * contentW;
-      const yPos = pageH - marginPt - drawH;
-      const contentStream = `q\n${contentW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${marginPt.toFixed(2)} ${yPos.toFixed(2)} cm\n/Im${p} Do\nQ`;
+      const totalDrawH = drawH + (bannerCanvas ? maxBannerPt + 4 : 0);
+      const yPos = pageH - marginPt - totalDrawH;
+      const xPos = marginPt + ((contentW - drawW) / 2);
+      const contentStream = `q
+${drawW.toFixed(2)} 0 0 ${totalDrawH.toFixed(2)} ${xPos.toFixed(2)} ${yPos.toFixed(2)} cm
+/Im${p} Do
+Q`;
 
+      const deflated = await deflateBytes(rgbBytes);
       if (deflated) {
-        pageEntries.push({ w: srcW, h: sh, bytes: deflated, isFlate: true, contentStream });
+        pageEntries.push({ w: pageCanvas.width, h: pageCanvas.height, bytes: deflated, isFlate: true, contentStream });
       } else {
         const jpegUrl = pageCanvas.toDataURL('image/jpeg', 0.96);
         const b64 = jpegUrl.split(',')[1] || '';
         const bin = atob(b64);
         const jpgBytes = new Uint8Array(bin.length);
         for (let k = 0; k < bin.length; k++) jpgBytes[k] = bin.charCodeAt(k);
-        pageEntries.push({ w: srcW, h: sh, bytes: jpgBytes, isFlate: false, contentStream });
+        pageEntries.push({ w: pageCanvas.width, h: pageCanvas.height, bytes: jpgBytes, isFlate: false, contentStream });
       }
     }
 
@@ -3397,7 +3485,8 @@ function grantPermissions() {
       }
     }).then(async (canvas) => {
       el.classList.remove('capturing');
-      const pdfBlob = await buildMultiPageA4Pdf(canvas, measuredRowRanges);
+      const stmtSnap = (elementId === 'statementCaptureArea') ? getActiveStatementTotalsSnapshot() : null;
+      const pdfBlob = await buildMultiPageA4Pdf(canvas, measuredRowRanges, stmtSnap);
       const url = URL.createObjectURL(pdfBlob);
       const link = document.createElement('a');
       link.href = url;
@@ -3986,7 +4075,8 @@ ${data.description || 'تأكد من التوكن والـ Chat ID'}`);
       }
     }).then(async (canvas) => {
       el.classList.remove('capturing');
-      const pdfBlob = await buildMultiPageA4Pdf(canvas, measuredRowRanges);
+      const stmtSnap = (elementId === 'statementCaptureArea') ? getActiveStatementTotalsSnapshot() : null;
+      const pdfBlob = await buildMultiPageA4Pdf(canvas, measuredRowRanges, stmtSnap);
       try {
         const formData = new FormData();
         formData.append('chat_id', db.settings.tgChatId);
