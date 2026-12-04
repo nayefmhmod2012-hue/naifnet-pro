@@ -448,6 +448,104 @@
   .drawer-toggle-btn:hover { background: #1e3a8a; color: #ffffff; }
   .top-backup-bar.collapsed { display: none; }
 
+
+  .stmt-top-toolbar {
+    background: #eff6ff;
+    border: 1.5px solid #93c5fd;
+    border-radius: 10px;
+    padding: 8px;
+    margin-bottom: 10px;
+  }
+  .stmt-top-toolbar-title {
+    font-size: 0.78rem;
+    font-weight: 900;
+    color: #1e3a8a;
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .quick-bal-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 4px;
+    margin-bottom: 8px;
+  }
+  .quick-bal-btn {
+    background: #ffffff;
+    border: 1px solid #93c5fd;
+    color: #1e3a8a;
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .quick-bal-btn:hover, .quick-bal-btn:active {
+    background: #1e3a8a;
+    color: #ffffff;
+  }
+
+
+  .qv-toggle-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: #f8fafc;
+    border: 1.5px solid #93c5fd;
+    border-radius: 10px;
+    padding: 7px 10px;
+    margin-bottom: 8px;
+    cursor: pointer;
+  }
+  .qv-toggle-title {
+    font-size: 0.78rem;
+    font-weight: 900;
+    color: #1e3a8a;
+  }
+  .qv-toggle-btn {
+    background: #1e3a8a;
+    color: #ffffff;
+    border: none;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .quick-voucher-box.collapsed {
+    display: none;
+  }
+  .stmt-bottom-balance-box {
+    margin-top: 8px;
+    background: #f8fafc;
+    border: 1.5px solid #94a3b8;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .stmt-bottom-balance-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    font-weight: 800;
+    padding: 3px 0;
+  }
+  .stmt-bottom-rem-row {
+    border-top: 1px dashed #cbd5e1;
+    margin-top: 4px;
+    padding-top: 6px;
+    font-size: 0.9rem;
+    font-weight: 900;
+    color: #dc2626;
+  }
+
 </style>
 </head>
 <body>
@@ -1171,7 +1269,29 @@ function grantPermissions() {
   </div>
 
   <div class="card" id="singleStatementCard" style="display:none;">
-    <div class="quick-voucher-box" data-ignore="true">
+    <div class="stmt-top-toolbar" data-ignore="true">
+      <div class="stmt-top-toolbar-title">
+        <span>⚡ إجراءات الكشف السريعة (بدون نزول للأسفل)</span>
+        <button class="btn btn-warning btn-sm" style="width:auto; padding:3px 9px;" onclick="closeStatement()">🔙 رجوع</button>
+      </div>
+      <div class="grid-3">
+        <button class="btn btn-success btn-sm" onclick="shareStatementWhatsApp('summary')">📲 واتساب إجمالي</button>
+        <button class="btn btn-primary btn-sm" onclick="shareStatementWhatsApp('detailed')">📑 واتساب تفصيلي</button>
+        <button class="btn btn-primary btn-sm" style="background:#0284c7;" onclick="shareElementAsImage('statementCaptureArea', 'كشف_حساب')">📤 مشاركة صورة</button>
+      </div>
+      <div class="grid-4" style="margin-top:5px;">
+        <button class="btn btn-dark btn-sm" onclick="exportStatement('img')">🖼️ حفظ صورة</button>
+        <button class="btn btn-danger btn-sm" onclick="saveStatementMultiPagePDF()">📄 حفظ PDF</button>
+        <button class="btn btn-tg btn-sm" onclick="sendStatementImageToTelegram()">✈️ صورة تليجرام</button>
+        <button class="btn btn-tg btn-sm" style="background:#0369a1;" onclick="sendStatementPdfToTelegram()">✈️ PDF تليجرام</button>
+      </div>
+    </div>
+
+    <div class="qv-toggle-bar" data-ignore="true" onclick="toggleQuickVoucherDrawer()">
+      <span class="qv-toggle-title">⚡ سند قبض / صرف سريع على هذا الحساب</span>
+      <button type="button" id="qvToggleBtn" class="qv-toggle-btn" onclick="event.stopPropagation(); toggleQuickVoucherDrawer()">▼ فتح</button>
+    </div>
+    <div class="quick-voucher-box collapsed" id="quickVoucherDrawer" data-ignore="true">
       <div class="quick-voucher-title">⚡ سند قبض / صرف سريع على هذا الحساب:</div>
       <div class="grid-2">
         <div>
@@ -1197,7 +1317,14 @@ function grantPermissions() {
       <div class="grid-2">
         <div>
           <label>المبلغ (ريال):</label>
-          <input type="number" id="qvAmount" placeholder="أدخل المبلغ...">
+          <input type="number" id="qvAmount" placeholder="أدخل المبلغ..." style="margin-bottom:3px;">
+          <div class="quick-bal-row">
+            <button type="button" class="quick-bal-btn" onclick="setQuickVoucherAmount(1000)">+1,000</button>
+            <button type="button" class="quick-bal-btn" onclick="setQuickVoucherAmount(2000)">+2,000</button>
+            <button type="button" class="quick-bal-btn" onclick="setQuickVoucherAmount(5000)">+5,000</button>
+            <button type="button" class="quick-bal-btn" onclick="setQuickVoucherAmount(10000)">+10,000</button>
+            <button type="button" class="quick-bal-btn" onclick="fillRemainingBalanceQuickVoucher()">الباقي كاملاً</button>
+          </div>
         </div>
         <div>
           <label>التاريخ والوقت:</label>
@@ -1247,6 +1374,20 @@ function grantPermissions() {
       </div>
 
       <div id="stmtTransactionsList"></div>
+
+      <div id="stmtBottomBalanceBox" class="stmt-bottom-balance-box">
+        <div class="stmt-bottom-balance-row">
+          <span>الإجمالي والواصل:</span>
+          <span>
+            عليه: <strong id="stmtBottomBills" style="color:#1e3a8a;">0 ريال</strong> |
+            الواصل (له): <strong id="stmtBottomPaid" style="color:#15803d;">0 ريال</strong>
+          </span>
+        </div>
+        <div class="stmt-bottom-balance-row stmt-bottom-rem-row">
+          <span>الباقي عليه:</span>
+          <span id="stmtBottomRem">0 ريال</span>
+        </div>
+      </div>
 
       <div class="capture-footer dynamic-footer"></div>
     </div>
@@ -2789,9 +2930,18 @@ function grantPermissions() {
     allClientTxs.forEach(t => { sumBills += (t.billTotal || 0); sumPaid += (t.paid || 0); });
     const txs = getSortedClientTransactions(allClientTxs);
 
-    document.getElementById('stmtTotalBills').innerText = sumBills.toLocaleString() + ' ريال';
-    document.getElementById('stmtTotalPaid').innerText = sumPaid.toLocaleString() + ' ريال';
-    document.getElementById('stmtTotalRem').innerText = (client.balance || 0).toLocaleString() + ' ريال';
+    const billsFormatted = sumBills.toLocaleString() + ' ريال';
+    const paidFormatted = sumPaid.toLocaleString() + ' ريال';
+    const remFormatted = (client.balance || 0).toLocaleString() + ' ريال';
+    document.getElementById('stmtTotalBills').innerText = billsFormatted;
+    document.getElementById('stmtTotalPaid').innerText = paidFormatted;
+    document.getElementById('stmtTotalRem').innerText = remFormatted;
+    const bBills = document.getElementById('stmtBottomBills');
+    const bPaid = document.getElementById('stmtBottomPaid');
+    const bRem = document.getElementById('stmtBottomRem');
+    if (bBills) bBills.innerText = billsFormatted;
+    if (bPaid) bPaid.innerText = paidFormatted;
+    if (bRem) bRem.innerText = remFormatted;
 
     const listEl = document.getElementById('stmtTransactionsList');
     if (txs.length === 0) {
@@ -2912,7 +3062,13 @@ function grantPermissions() {
   function shareStatementWhatsApp(mode) {
     const client = db.clients.find(c => c.id === activeStatementClientId);
     if (!client) return;
-    const txs = db.transactions.filter(t => t.clientId === client.id).slice().reverse();
+    const txs = db.transactions.filter(t => t.clientId === client.id).slice().sort((a, b) => {
+      const ka = parseTxChronologicalKey(a);
+      const kb = parseTxChronologicalKey(b);
+      if (ka.ts !== kb.ts) return ka.ts - kb.ts;
+      if (ka.vNo !== kb.vNo) return ka.vNo - kb.vNo;
+      return ka.idNum - kb.idNum;
+    });
     const copyTime = new Date().toLocaleString('ar-YE');
     const netTitle = db.settings.networkTitle || 'شبكة نائف نت اللاسلكية';
 
@@ -4767,6 +4923,34 @@ Q`;
     const isHidden = bar.classList.toggle('collapsed');
     if (icon) {
       icon.innerText = isHidden ? '▼ إظهار الأزرار' : '▲ إخفاء الأزرار';
+    }
+  }
+
+
+  function setQuickVoucherAmount(delta) {
+    const inp = document.getElementById('qvAmount');
+    if (!inp) return;
+    const cur = parseFloat(inp.value) || 0;
+    inp.value = cur + (Number(delta) || 0);
+  }
+
+  function fillRemainingBalanceQuickVoucher() {
+    const inp = document.getElementById('qvAmount');
+    if (!inp || !activeStatementClientId) return;
+    const client = db.clients.find(c => c.id === activeStatementClientId);
+    if (!client) return;
+    const rem = Math.max(0, Number(client.balance) || 0);
+    inp.value = rem;
+  }
+
+
+  function toggleQuickVoucherDrawer() {
+    const box = document.getElementById('quickVoucherDrawer');
+    const btn = document.getElementById('qvToggleBtn');
+    if (!box) return;
+    const isHidden = box.classList.toggle('collapsed');
+    if (btn) {
+      btn.innerText = isHidden ? '▼ فتح' : '▲ إخفاء';
     }
   }
 
