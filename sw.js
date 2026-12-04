@@ -1,4 +1,4 @@
-const CACHE_NAME = 'naifnet-accounting-v30-qvfold';
+const CACHE_NAME = 'naifnet-accounting-v31-secure';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ const ASSETS = [
   'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js',
   'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
 ];
+// مضيفات مسموح تخزينها (الخطوط فقط). السحابة وتيليجرام لا تُخزَّن أبداً
+const ALLOWED_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', event => {
   self.skipWaiting();
@@ -25,14 +27,25 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET') return;
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+  const allowed =
+    url.origin === self.location.origin ||
+    ASSETS.includes(req.url) ||
+    ALLOWED_HOSTS.includes(url.hostname);
+  if (!allowed) return; // script.google.com و api.telegram.org وغيرها: مباشرة بلا كاش
+
   event.respondWith(
-    fetch(event.request)
+    fetch(req)
       .then(res => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        if (res.ok || res.type === 'opaque') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(req, clone));
+        }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(req))
   );
 });

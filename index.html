@@ -570,6 +570,10 @@
         <label>رابط السحابة (Google Apps Script Web App URL):</label>
         <input type="url" id="modal-cloud-url" placeholder="https://script.google.com/macros/s/..../exec" style="margin-bottom:4px;">
       </div>
+      <div>
+        <label>🔑 مفتاح السحابة (نفس قيمة API_KEY في Google Apps Script، يُحفظ على هذا الجهاز فقط):</label>
+        <input type="password" id="modal-cloud-key" autocomplete="off" placeholder="المفتاح السري" style="margin-bottom:4px;">
+      </div>
       <div class="grid-2">
         <div>
           <label>توكن بوت تيليجرام (Bot Token):</label>
@@ -598,7 +602,60 @@
           <span style="font-size:0.75rem; font-weight:800; color:#38bdf8;">كود Google Apps Script الكامل (الرفع + الجلب + تحديث Excel):</span>
           <button type="button" onclick="copyGasModalCode(this)" class="btn btn-primary btn-sm" style="width:auto; padding:4px 10px;">📋 نسخ الكود بالكامل</button>
         </div>
-        <pre id="gas-modal-code">function getMainSpreadsheet() {
+        <pre id="gas-modal-code">// =====================================================================
+// نظام نائف نت - Google Apps Script (نسخة محصّنة)
+// قبل النشر: Project Settings ← Script properties ← أضف API_KEY بقيمة سرية طويلة
+// وضع نفس القيمة في التطبيقين (إعدادات السحابة ← مفتاح السحابة)
+// =====================================================================
+
+var SECRET_SETTING_KEYS = ["tgToken", "tgChatId", "appPin", "cloudPin", "webhookUrl"];
+
+var SCRIPT_VERSION = 2; // يظهر في الردود ليعرف التطبيق أن هذا السكربت محدّث
+
+function json_(obj) {
+  obj.ver = SCRIPT_VERSION;
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function deny_() {
+  return json_({ status: "error", message: "unauthorized" });
+}
+
+// يرفض كل شيء إذا لم يُضبط API_KEY (فشل آمن)
+function isAuthorized_(key) {
+  var secret = PropertiesService.getScriptProperties().getProperty("API_KEY");
+  return !!secret &amp;&amp; typeof key === "string" &amp;&amp; key === secret;
+}
+
+// حذف الأسرار من النسخة المخزنة في السحابة
+function stripSecrets_(db) {
+  if (db &amp;&amp; db.settings &amp;&amp; typeof db.settings === "object") {
+    SECRET_SETTING_KEYS.forEach(function(k) { delete db.settings[k]; });
+  }
+  return db;
+}
+
+// منع تفسير القيم كصيغ داخل الشيت (=  +  -  @)
+function safeCell_(v) {
+  var s = String(v == null ? "" : v);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
+// فحص دفتر الحسابات القادم من تطبيق الحسابات البسيط: يرجع نص المشكلة أو "" إن كان سليماً
+function legacyProblem_(l) {
+  if (!l || typeof l !== "object" || Array.isArray(l)) return "الدفتر ليس بالصيغة المتوقعة";
+  var names = Object.keys(l);
+  if (names.length === 0) return "الدفتر فارغ (يُرفض لمنع مسح الحسابات بالخطأ)";
+  for (var i = 0; i &lt; names.length; i++) {
+    if (!l[names[i]] || !Array.isArray(l[names[i]].transactions)) {
+      return "الحساب «" + names[i] + "» بصيغة غير صالحة";
+    }
+  }
+  return "";
+}
+
+function getMainSpreadsheet() {
   var fileName = "حسابات شبكة نائف نت";
   var files = DriveApp.getFilesByName(fileName);
   if (files.hasNext()) {
@@ -630,8 +687,8 @@ function convertDbToLegacy(db) {
     legacy[c.name] = {
       phone: c.phone || "",
       transactions: cTxs.map(function(t) {
-        var isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
-        var itemsText = (t.items && t.items.length > 0)
+        var isCredit = (Number(t.paid) || 0) &gt; 0 &amp;&amp; (Number(t.billTotal) || 0) === 0;
+        var itemsText = (t.items &amp;&amp; t.items.length &gt; 0)
           ? t.items.map(function(i) { return i.name + " (" + i.qty + "×" + i.price + ")"; }).join("، ")
           : "";
         var finalNote = itemsText
@@ -714,19 +771,6 @@ function convertLegacyToDb(legacy) {
   return db;
 }
 
-function saveLatestStateFiles(folder, dbObj, legacyObj) {
-  var files = folder.getFiles();
-  while (files.hasNext()) {
-    var f = files.next();
-    var n = f.getName();
-    if (n === "LATEST_UNIFIED_DB.json" || n === "LATEST_LEGACY_LEDGER.json") {
-      f.setTrashed(true);
-    }
-  }
-  folder.createFile("LATEST_UNIFIED_DB.json", JSON.stringify(dbObj), MimeType.PLAIN_TEXT);
-  folder.createFile("LATEST_LEGACY_LEDGER.json", JSON.stringify(legacyObj), MimeType.PLAIN_TEXT);
-}
-
 function readLatestFile(folder, fileName) {
   var files = folder.getFilesByName(fileName);
   if (files.hasNext()) {
@@ -735,43 +779,70 @@ function readLatestFile(folder, fileName) {
   return "";
 }
 
+// لقطة يومية: تحفظ الحالة السابقة قبل أول كتابة في اليوم، وتبقى 14 يوماً
+function dailySnapshot_(folder, latestName, prefix) {
+  var prev = readLatestFile(folder, latestName);
+  if (!prev) return;
+  var tz = Session.getScriptTimeZone();
+  var name = prefix + Utilities.formatDate(new Date(), tz, "yyyy-MM-dd") + ".json";
+  if (!folder.getFilesByName(name).hasNext()) {
+    folder.createFile(name, prev, MimeType.PLAIN_TEXT);
+  }
+  var cutoff = Date.now() - 14 * 24 * 3600 * 1000;
+  var it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.getName().indexOf("BACKUP_") === 0 &amp;&amp; f.getDateCreated().getTime() &lt; cutoff) {
+      f.setTrashed(true);
+    }
+  }
+}
+
+// ينشئ الملفات الجديدة أولاً ثم يحذف القديمة (لا نافذة يضيع فيها كل شيء)
+function saveLatestStateFiles(folder, dbObj, legacyObj) {
+  var old = [];
+  var it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    var n = f.getName();
+    if (n === "LATEST_UNIFIED_DB.json" || n === "LATEST_LEGACY_LEDGER.json") old.push(f);
+  }
+  folder.createFile("LATEST_UNIFIED_DB.json", JSON.stringify(dbObj), MimeType.PLAIN_TEXT);
+  folder.createFile("LATEST_LEGACY_LEDGER.json", JSON.stringify(legacyObj), MimeType.PLAIN_TEXT);
+  old.forEach(function(f) { f.setTrashed(true); });
+}
+
+// حفظ دفتر الحسابات فقط (من التطبيق البسيط) دون المساس بقاعدة التطبيق الموحد
+function saveLegacyOnly_(folder, legacyObj) {
+  var old = [];
+  var it = folder.getFilesByName("LATEST_LEGACY_LEDGER.json");
+  while (it.hasNext()) old.push(it.next());
+  folder.createFile("LATEST_LEGACY_LEDGER.json", JSON.stringify(legacyObj), MimeType.PLAIN_TEXT);
+  old.forEach(function(f) { f.setTrashed(true); });
+}
+
 function doGet(e) {
   try {
+    if (!e || !e.parameter || !isAuthorized_(e.parameter.key)) return deny_();
+
     var folder = getBackupFolder();
     var ss = getMainSpreadsheet();
     var legacySheet = getOrCreateTab(ss, "بيانات_الحسابات");
 
-    if (e && e.parameter && e.parameter.action === "restore") {
+    if (e.parameter.action === "ping") {
+      return json_({ status: "success", result: "pong" });
+    }
+
+    if (e.parameter.action === "restore") {
       var unifiedStr = readLatestFile(folder, "LATEST_UNIFIED_DB.json");
       if (unifiedStr) {
-        return ContentService.createTextOutput(JSON.stringify({
-          status: "success",
-          data: JSON.parse(unifiedStr)
-        })).setMimeType(ContentService.MimeType.JSON);
+        return json_({ status: "success", data: stripSecrets_(JSON.parse(unifiedStr)) });
       }
       var legacyStr = readLatestFile(folder, "LATEST_LEGACY_LEDGER.json") || legacySheet.getRange(1, 1).getValue();
       if (legacyStr) {
-        var convertedDb = convertLegacyToDb(JSON.parse(legacyStr));
-        return ContentService.createTextOutput(JSON.stringify({
-          status: "success",
-          data: convertedDb
-        })).setMimeType(ContentService.MimeType.JSON);
+        return json_({ status: "success", data: convertLegacyToDb(JSON.parse(legacyStr)) });
       }
-      return ContentService.createTextOutput(JSON.stringify({
-        status: "error",
-        message: "لا توجد بيانات محفوظة في السحابة بعد"
-      })).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    if (e && e.parameter && e.parameter.save_data) {
-      var incomingLegacy = JSON.parse(e.parameter.save_data);
-      var converted = convertLegacyToDb(incomingLegacy);
-      saveLatestStateFiles(folder, converted, incomingLegacy);
-      if (e.parameter.save_data.length < 49000) {
-        legacySheet.getRange(1, 1).setValue(e.parameter.save_data);
-      }
-      return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
-        .setMimeType(ContentService.MimeType.JSON);
+      return json_({ status: "error", message: "لا توجد بيانات محفوظة في السحابة بعد" });
     }
 
     var latestLegacyStr = readLatestFile(folder, "LATEST_LEGACY_LEDGER.json") || legacySheet.getRange(1, 1).getValue();
@@ -779,62 +850,77 @@ function doGet(e) {
       .setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({
-      status: "error",
-      message: err.toString()
-    })).setMimeType(ContentService.MimeType.JSON);
+    Logger.log("doGet error: " + err);
+    return json_({ status: "error", message: "خطأ في الخادم" });
   }
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (lockErr) {
+    return json_({ status: "error", message: "الخادم مشغول، أعد المحاولة" });
+  }
+
   try {
     var rawData = "";
-    if (e && e.postData && e.postData.contents) {
+    if (e &amp;&amp; e.postData &amp;&amp; e.postData.contents) {
       rawData = e.postData.contents;
-    } else if (e && e.parameter && e.parameter.data) {
+    } else if (e &amp;&amp; e.parameter &amp;&amp; e.parameter.data) {
       rawData = e.parameter.data;
     }
 
     if (!rawData) {
-      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "لا توجد بيانات" }))
-        .setMimeType(ContentService.MimeType.JSON);
+      return json_({ status: "error", message: "لا توجد بيانات" });
     }
 
     var parsed = JSON.parse(rawData);
+    if (!parsed || !isAuthorized_(parsed.key)) return deny_();
+
     var folder = getBackupFolder();
     var ss = getMainSpreadsheet();
     var legacySheet = getOrCreateTab(ss, "بيانات_الحسابات");
 
-    var dbObj, legacyObj;
+    // (أ) من التطبيق الموحد: { key, timestamp, data: db }
+    if (parsed.data &amp;&amp; Array.isArray(parsed.data.clients) &amp;&amp; Array.isArray(parsed.data.transactions)) {
+      var dbObj = stripSecrets_(parsed.data);
+      var legacyObj = convertDbToLegacy(dbObj);
 
-    if (parsed && parsed.data && Array.isArray(parsed.data.clients)) {
-      dbObj = parsed.data;
-      legacyObj = convertDbToLegacy(dbObj);
-    } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      legacyObj = parsed;
-      dbObj = convertLegacyToDb(legacyObj);
-    } else {
-      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "صيغة غير معروفة" }))
-        .setMimeType(ContentService.MimeType.JSON);
+      dailySnapshot_(folder, "LATEST_UNIFIED_DB.json", "BACKUP_");
+      dailySnapshot_(folder, "LATEST_LEGACY_LEDGER.json", "BACKUP_LEGACY_");
+      saveLatestStateFiles(folder, dbObj, legacyObj);
+
+      var legacyJsonStr = JSON.stringify(legacyObj);
+      if (legacyJsonStr.length &lt; 49000) {
+        legacySheet.getRange(1, 1).setValue(legacyJsonStr);
+      }
+
+      updateReadableSheets(ss, dbObj, parsed.timestamp || new Date().toLocaleString());
+      return json_({ status: "success", result: "ok" });
     }
 
-    saveLatestStateFiles(folder, dbObj, legacyObj);
+    // (ب) من تطبيق الحسابات البسيط: { key, timestamp, legacy: ledger }
+    if (parsed.legacy !== undefined) {
+      var problem = legacyProblem_(parsed.legacy);
+      if (problem) return json_({ status: "error", message: "دفتر الحسابات مرفوض: " + problem });
+      dailySnapshot_(folder, "LATEST_LEGACY_LEDGER.json", "BACKUP_LEGACY_");
+      saveLegacyOnly_(folder, parsed.legacy);
 
-    var legacyJsonStr = JSON.stringify(legacyObj);
-    if (legacyJsonStr.length < 49000) {
-      legacySheet.getRange(1, 1).setValue(legacyJsonStr);
+      var legacyStr2 = JSON.stringify(parsed.legacy);
+      if (legacyStr2.length &lt; 49000) {
+        legacySheet.getRange(1, 1).setValue(legacyStr2);
+      }
+      return json_({ status: "success", result: "ok" });
     }
 
-    updateReadableSheets(ss, dbObj, (parsed && parsed.timestamp) || new Date().toLocaleString());
-
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", result: "ok" }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return json_({ status: "error", message: "صيغة غير صالحة" });
 
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({
-      status: "error",
-      message: err.toString()
-    })).setMimeType(ContentService.MimeType.JSON);
+    Logger.log("doPost error: " + err);
+    return json_({ status: "error", message: "خطأ في الخادم" });
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -854,15 +940,16 @@ function updateReadableSheets(ss, db, timestamp) {
       cSales += (Number(t.billTotal) || 0);
       cPaid += (Number(t.paid) || 0);
     });
-    clientsSheet.appendRow([idx + 1, c.name, c.phone || "-", cTxs.length, cSales, cPaid, Number(c.balance) || 0]);
+    clientsSheet.appendRow([idx + 1, safeCell_(c.name), safeCell_(c.phone || "-"), cTxs.length, cSales, cPaid, Number(c.balance) || 0]);
   });
-  clientsSheet.appendRow(["آخر تحديث:", timestamp]);
+  clientsSheet.appendRow(["آخر تحديث:", safeCell_(timestamp)]);
 }
 
 function grantPermissions() {
   var ss = getMainSpreadsheet();
   var folder = getBackupFolder();
-  Logger.log("تم منح الأذونات بنجاح: " + ss.getName() + " | " + folder.getName());
+  var hasKey = !!PropertiesService.getScriptProperties().getProperty("API_KEY");
+  Logger.log("تم منح الأذونات بنجاح: " + ss.getName() + " | " + folder.getName() + " | API_KEY مضبوط: " + hasKey);
 }
 </pre>
       </div>
@@ -870,6 +957,7 @@ function grantPermissions() {
         <strong style="font-size:0.8rem; color:#0f172a;">خطوات التفعيل في Google Apps Script:</strong>
         <ol class="steps-list">
           <li>افتح <strong>script.google.com</strong> وأنشئ مشروعاً جديداً والصق الكود أعلاه ثم اضغط حفظ (💾).</li>
+          <li>من <strong>إعدادات المشروع ⬅️ Script properties</strong> أضف خاصية باسم <strong>API_KEY</strong> وقيمتها مفتاح سري طويل (ثم ضع نفس المفتاح في تبويب الإعدادات هنا).</li>
           <li>اختر الدالة <strong>grantPermissions</strong> من الأعلى واضغط <strong>تشغيل (Run)</strong> ووافق على الأذونات.</li>
           <li>اضغط <strong>نشر (Deploy) ⬅️ نشر جديد ⬅️ تطبيق ويب (Web app)</strong>، واجعل الوصول <strong>أي شخص (Anyone)</strong> ثم انسخ الرابط.</li>
           <li>الصق الرابط في تبويب <strong>⚙️ الإعدادات والربط</strong> واضغط حفظ.</li>
@@ -956,6 +1044,7 @@ function grantPermissions() {
     <button class="top-btn" style="background:#15803d;" onclick="exportFullExcel()">📊 تصدير Excel</button>
     <button class="top-btn" style="background:#0f172a;" onclick="downloadBackupToPhone()">💾 ملف للجوال</button>
     <button class="top-btn" style="background:#d97706;" onclick="document.getElementById('topRestoreInput').click()">📂 استعادة ملف</button>
+    <button class="top-btn" style="background:#be123c;" onclick="cleanupDuplicateVouchers()">🧹 حذف السندات المكررة</button>
   </div>
   <div style="margin-top:5px;">
     <button type="button" class="top-btn" style="background:#1e293b; width:100%; border:1px solid #38bdf8;" onclick="openCloudModal('settings')">⚙️ إعدادات السحابة وتيليجرام والتعليمات (كود Google + ربط البوت)</button>
@@ -1765,6 +1854,13 @@ function grantPermissions() {
   window.addEventListener('online', () => { updateAppStatusBadge(); refreshConnectionBadges(); });
   window.addEventListener('offline', () => { updateAppStatusBadge(); refreshConnectionBadges(); });
 
+  // هل يوجد سند بنفس الرقم الأصلي؟ (tx_123 و leg_tx_123 و cld_tx_123 و imp_tx_123 هي نفس السند)
+  function txLegacyIdExists(legacyId) {
+    const d = String(legacyId == null ? '' : legacyId).replace(/\D/g, '').replace(/^0+/, '');
+    if (!d) return false;
+    return db.transactions.some(t => String(t.id || '').replace(/\D/g, '').replace(/^0+/, '') === d);
+  }
+
   // ترحيل تلقائي لبيانات الملف القديم (naif_net_ledger) إن وجدت ولم تُدمج بعد
   function migrateLegacyLedgerIfFound() {
     const legacyRaw = localStorage.getItem('naif_net_ledger');
@@ -1788,7 +1884,7 @@ function grantPermissions() {
 
         entry.transactions.forEach(lt => {
           const legId = 'leg_tx_' + (lt.id || (lt.date + '_' + lt.amount));
-          if (!db.transactions.some(t => t.id === legId)) {
+          if (!db.transactions.some(t => t.id === legId) && !txLegacyIdExists(lt.id)) {
             const isDebit = lt.type === 'debit';
             const amt = Number(lt.amount) || 0;
             db.transactions.push({
@@ -4103,7 +4199,7 @@ Q`;
       const res = await fetch(webhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ timestamp: nowStr, data: db })
+        body: JSON.stringify({ timestamp: nowStr, data: dbForCloud(), key: getCloudKey() })
       });
       const resultText = await res.text();
       const resultJson = JSON.parse(resultText);
@@ -4182,7 +4278,7 @@ Q`;
 
     setBadge('googleSyncBadge', 'Google: جاري الجلب...', 'wait');
     try {
-      const fetchUrl = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + 'action=restore';
+      const fetchUrl = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + 'action=restore&key=' + encodeURIComponent(getCloudKey());
       const res = await fetch(fetchUrl);
       const resultText = await res.text();
       const resultJson = JSON.parse(resultText);
@@ -4271,6 +4367,43 @@ Q`;
     }
   }
 
+  // تنظيف السندات المكررة الناتجة عن الترحيل القديم: يحذف فقط السند ذا المعرّف المنقول (leg_tx_/cld_tx_/imp_tx_)
+  // إذا وُجد له توأم أصلي بنفس العميل واليوم والنوع والمبلغ. السند الأصلي لا يُحذف أبداً.
+  function cleanupDuplicateVouchers() {
+    const isMoved = t => /^(leg_tx_|cld_tx_|imp_tx_)/.test(String(t.id || ''));
+    const kind = t => ((Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0) ? 'p' : 'd';
+    const amt = t => kind(t) === 'p' ? (Number(t.paid) || 0) : (Number(t.billTotal) || 0);
+    const dayOf = t => (String(t.isoDate || '').match(/\d{4}-\d{2}-\d{2}/) || String(t.date || '').match(/\d{4}-\d{2}-\d{2}/) || [''])[0];
+    const sig = t => [t.clientId, dayOf(t), kind(t), amt(t)].join('|');
+
+    const originals = {};
+    db.transactions.filter(t => !isMoved(t)).forEach(t => { originals[sig(t)] = (originals[sig(t)] || 0) + 1; });
+
+    const toRemove = [];
+    db.transactions.filter(isMoved).forEach(t => {
+      const s = sig(t);
+      if (originals[s] > 0) { originals[s]--; toRemove.push(t); }
+    });
+
+    if (toRemove.length === 0) {
+      alert('✅ لا توجد سندات مكررة.');
+      return;
+    }
+    const lines = toRemove.slice(0, 15).map(t => {
+      const c = db.clients.find(x => x.id === t.clientId);
+      return `• سند ${t.voucherNo || '-'} | ${c ? c.name : '?'} | ${dayOf(t)} | ${amt(t).toLocaleString()}`;
+    }).join('\n');
+    if (!confirm(`وُجد ${toRemove.length} سند مكرر سيتم حذفه (الأصل يبقى):\n\n${lines}${toRemove.length > 15 ? '\n...' : ''}\n\nيُنصح بتنزيل نسخة احتياطية قبل المتابعة (زر 💾 ملف للجوال). هل تريد الحذف الآن؟`)) return;
+
+    const ids = new Set(toRemove.map(t => t.id));
+    const affected = new Set(toRemove.map(t => t.clientId));
+    db.transactions = db.transactions.filter(t => !ids.has(t.id));
+    affected.forEach(cid => recalculateClientBalance(cid));
+    saveDB(false);
+    renderAll();
+    alert(`✅ تم حذف ${toRemove.length} سند مكرر وإعادة احتساب الأرصدة.`);
+  }
+
   function downloadBackupToPhone() {
     const nowStr = getFormattedNow();
     const stamp = nowStr.replace(/[:|\s]/g, '-');
@@ -4321,7 +4454,7 @@ Q`;
 
             entry.transactions.forEach(lt => {
               const txId = 'imp_tx_' + (lt.id || (lt.date + '_' + lt.amount + '_' + Math.random()));
-              if (!db.transactions.some(t => t.id === txId)) {
+              if (!db.transactions.some(t => t.id === txId) && !txLegacyIdExists(lt.id)) {
                 const isDebit = lt.type === 'debit';
                 const amt = Number(lt.amount) || 0;
                 db.transactions.push({
@@ -4417,6 +4550,7 @@ Q`;
       }
     }
     document.getElementById('modal-cloud-url').value = db.settings.webhookUrl || '';
+    document.getElementById('modal-cloud-key').value = localStorage.getItem('naif_net_cloud_key') || '';
     document.getElementById('modal-tg-token').value = db.settings.tgToken || '';
     document.getElementById('modal-tg-chatid').value = db.settings.tgChatId || '';
     const mPinEl = document.getElementById('modal-cloud-pin');
@@ -4441,6 +4575,7 @@ Q`;
 
   function saveModalCloudSettings(runGoogle, runTelegram) {
     db.settings.webhookUrl = document.getElementById('modal-cloud-url').value.trim();
+    try { localStorage.setItem('naif_net_cloud_key', document.getElementById('modal-cloud-key').value.trim()); } catch (e) {}
     db.settings.tgToken = document.getElementById('modal-tg-token').value.trim();
     db.settings.tgChatId = document.getElementById('modal-tg-chatid').value.trim();
     const mPinEl = document.getElementById('modal-cloud-pin');
@@ -4756,6 +4891,19 @@ Q`;
 
 
   // ================= جسر المزامنة الموحدة مع ملف النظام الأول =================
+  function getCloudKey() {
+    return (localStorage.getItem('naif_net_cloud_key') || '').trim();
+  }
+
+  // نسخة من البيانات للسحابة بدون الأسرار (توكن تيليجرام، الأرقام السرية، رابط السحابة)
+  function dbForCloud() {
+    const copy = JSON.parse(JSON.stringify(db));
+    if (copy.settings) {
+      ['tgToken', 'tgChatId', 'appPin', 'cloudPin', 'webhookUrl'].forEach(k => { delete copy.settings[k]; });
+    }
+    return copy;
+  }
+
   function getUnifiedCloudUrl() {
     return (db.settings.webhookUrl || localStorage.getItem('naif_net_cloud_url') || '').trim();
   }
@@ -4816,7 +4964,7 @@ Q`;
     mirrorDataToLegacyKeys();
 
     try {
-      const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'nocache=' + Date.now();
+      const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'nocache=' + Date.now() + '&key=' + encodeURIComponent(getCloudKey());
       const res = await fetch(fetchUrl);
       const rawText = await res.text();
       if (rawText && rawText.trim() && rawText.trim() !== '{}') {
@@ -4865,7 +5013,11 @@ Q`;
                 }
                 entry.transactions.forEach(lt => {
                   const txId = 'cld_tx_' + (lt.id || (lt.date + '_' + lt.amount + '_' + custName));
-                  if (!db.transactions.some(t => t.id === txId)) {
+                  const ltDigits = String(lt.id || '').replace(/\D/g, '');
+                  // نفس السند قد يكون موجوداً بمعرّف مختلف الشكل (tx_… مقابل cld_tx_…): قارن بالأرقام لمنع التكرار
+                  const alreadyHere = db.transactions.some(t => t.id === txId ||
+                    (ltDigits && String(t.id || '').replace(/\D/g, '') === ltDigits));
+                  if (!alreadyHere) {
                     const isDebit = lt.type === 'debit';
                     const amt = Number(lt.amount) || 0;
                     db.transactions.push({
@@ -4896,11 +5048,16 @@ Q`;
         } catch (e) {}
       }
 
-      await fetch(url, {
+      const postRes = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ timestamp: nowStr, data: db })
+        body: JSON.stringify({ timestamp: nowStr, data: dbForCloud(), key: getCloudKey() })
       });
+      let postJson = null;
+      try { postJson = JSON.parse(await postRes.text()); } catch (_) {}
+      if (!postJson || !(postJson.status === 'success' || postJson.status === 'ok' || postJson.result === 'ok')) {
+        throw new Error((postJson && postJson.message) || 'post_failed');
+      }
 
       db.settings.lastBackup = nowStr;
       localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
@@ -4911,7 +5068,7 @@ Q`;
       if (showAlert) alert(`✅ تمت المزامنة الموحدة مع السحابة بنجاح!\n🕒 ${nowStr}`);
     } catch (e) {
       setBadge('googleSyncBadge', 'Google: ❌ خطأ اتصال', 'err');
-      if (showAlert) alert('❌ تعذر الاتصال بالسحابة حالياً، البيانات محفوظة محلياً.');
+      if (showAlert) alert(e && e.message === 'unauthorized' ? '🔑 مفتاح السحابة غير صحيح أو غير مضبوط. البيانات محفوظة محلياً.' : '❌ تعذر الاتصال بالسحابة حالياً، البيانات محفوظة محلياً.');
     }
   }
 
