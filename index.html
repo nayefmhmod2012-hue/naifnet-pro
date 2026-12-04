@@ -782,16 +782,33 @@ function grantPermissions() {
     <!-- تبويب 3: تعليمات تيليجرام -->
     <div id="mbody-telegram" style="display:none; flex-direction:column; gap:8px;">
       <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px;">
-        <strong style="font-size:0.8rem; color:#0088cc;">خطوات ربط بوت تيليجرام وإرسال الصور والـ PDF والنسخ الاحتياطية:</strong>
+        <strong style="font-size:0.82rem; color:#0088cc;">خطوات ربط بوت تيليجرام وإرسال الصور والـ PDF والنسخ الاحتياطية:</strong>
         <ol class="steps-list">
-          <li>افتح تيليجرام وابحث عن <strong>@BotFather</strong> وأرسل <code>/newbot</code> لإنشاء بوتك ونسخ <strong>Bot Token</strong>.</li>
-          <li>ادخل إلى محادثة بوتك الجديد واضغط <strong>بدء (Start)</strong> (أو أضفه مشرفاً في قناتك الخاصة).</li>
-          <li>افتح <strong>@userinfobot</strong> واضغط Start لنسخ رقم <strong>Id</strong> الخاص بك (أو أعد توجيه رسالة من قناتك إليه لنسخ معرف القناة).</li>
-          <li>أدخل التوكن ومعرف الدردشة في تبويب <strong>⚙️ الإعدادات والربط</strong>؛ بعدها ستعمل أزرار <strong>✈️ إرسال صورة لتليجرام</strong> و<strong>✈️ إرسال PDF لتليجرام</strong> مباشرة بضغطة زر!</li>
+          <li>افتح تيليجرام وابحث عن <strong>@BotFather</strong> وأرسل <code>/newbot</code> لإنشاء بوتك ونسخ <strong>Bot Token</strong> (أو أرسل <code>/mybots</code> ثم <strong>API Token</strong> لاستعادة توكن بوت سابق، وهو ثابت للحالتين).</li>
+          <li>ادخل إلى محادثة بوتك الجديد واضغط <strong>بدء (Start)</strong> (أو أضفه مشرفاً في قناتك أو مجموعتك الخاصة).</li>
+          <li>افتح <strong>@userinfobot</strong> واضغط <strong>Start</strong> لنسخ رقم <strong>Id</strong> الخاص بك (أو أعد توجيه رسالة من قناتك أو مجموعتك إليه لنسخ معرف القناة أو المجموعة).</li>
+          <li>أدخل التوكن ومعرف الدردشة في تبويب <strong>⚙️ الإعدادات والربط</strong>؛ بعدها ستعمل أزرار <strong>✈️ إرسال صورة لتليجرام</strong> و<strong>✈️ إرسال PDF لتليجرام</strong> و<strong>✈️ نسخة تيليجرام</strong> مباشرة بضغطة زر!</li>
         </ol>
       </div>
-    </div>
-  </div>
+
+      <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px;">
+        <strong style="font-size:0.82rem; color:#15803d;">تفاصيل الإرسال إلى البوت مباشرة (حسابك الشخصي):</strong>
+        <ol class="steps-list">
+          <li>ادخل إلى محادثة بوتك واضغط <strong>بدء (Start)</strong>.</li>
+          <li>افتح بوت <strong>@userinfobot</strong> واضغط <strong>Start</strong> وانسخ رقم <strong>Id</strong> الخاص بحسابك الشخصي (أرقام موجبة مثل <code>123456789</code>).</li>
+          <li>ضع هذا الرقم في خانة <strong>معرف الدردشة (Chat ID)</strong> في تبويب الإعدادات واضغط حفظ.</li>
+        </ol>
+      </div>
+
+      <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px;">
+        <strong style="font-size:0.82rem; color:#1e3a8a;">تفاصيل الإرسال إلى مجموعة أو قناة في تيليجرام:</strong>
+        <ol class="steps-list">
+          <li>افتح المجموعة (أو القناة) وأضف البوت كـ <strong>مشرف (Admin)</strong> فيها.</li>
+          <li>أرسل أي رسالة داخل المجموعة، ثم أعد توجيهها (Forward) إلى <strong>@userinfobot</strong> (أو أضف بوت كشف المعرفات مؤقتاً) لنسخ رقم <strong>Id</strong> المجموعة (يبدأ غالباً بعلامة ناقص مثل <code>-1001234567890</code>).</li>
+          <li>ضع رقم المجموعة في خانة <strong>معرف الدردشة (Chat ID)</strong> واضغط حفظ؛ ويمكنك التبديل بين رقمك الشخصي ورقم المجموعة في أي وقت!</li>
+        </ol>
+      </div>
+    </div>  </div>
 </div>
 
 
