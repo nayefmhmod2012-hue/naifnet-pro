@@ -779,7 +779,7 @@ function readLatestFile(folder, fileName) {
   return "";
 }
 
-// لقطة يومية: تحفظ الحالة السابقة قبل أول كتابة في اليوم، وتبقى 14 يوماً
+// لقطة يومية: تحفظ الحالة السابقة قبل أول كتابة في اليوم، وتبقى دائماً
 function dailySnapshot_(folder, latestName, prefix) {
   var prev = readLatestFile(folder, latestName);
   if (!prev) return;
@@ -788,14 +788,7 @@ function dailySnapshot_(folder, latestName, prefix) {
   if (!folder.getFilesByName(name).hasNext()) {
     folder.createFile(name, prev, MimeType.PLAIN_TEXT);
   }
-  var cutoff = Date.now() - 14 * 24 * 3600 * 1000;
-  var it = folder.getFiles();
-  while (it.hasNext()) {
-    var f = it.next();
-    if (f.getName().indexOf("BACKUP_") === 0 &amp;&amp; f.getDateCreated().getTime() &lt; cutoff) {
-      f.setTrashed(true);
-    }
-  }
+  // لا حذف تلقائي للنسخ اليومية: تبقى كلها في Drive إلى أن تحذفها أنت
 }
 
 // ينشئ الملفات الجديدة أولاً ثم يحذف القديمة (لا نافذة يضيع فيها كل شيء)
@@ -1987,8 +1980,15 @@ function grantPermissions() {
     }
 
     // الجلب والدمج التلقائي الصامت من Google Drive عند فتح المتصفح
-    if (navigator.onLine && db.settings.webhookUrl) {
-      pullFromCloud(true);
+    // إن كانت هناك تعديلات لم تُرفع (أوفلاين) تُرفع أولاً حتى لا تُرجع السحابة ما حذفته
+    if (navigator.onLine && getUnifiedCloudUrl()) {
+      (async () => {
+        if (localStorage.getItem('naifnet_pending_sync') !== '1') {
+          await pullFromCloud(true);  // جلب ما أُضيف من جهاز آخر
+          await cloudSyncA(false);    // دمج ما أضافه دفتر الحسابات ثم الرفع
+        }
+        await flushPendingSync();     // أي رفع أو إرسال تيليجرام متأخر
+      })();
     }
   };
 
@@ -2123,8 +2123,9 @@ function grantPermissions() {
     showToast(`✅ تم الحفظ (${nowStr})`);
 
     if (autoSyncAll) {
-      if (db.settings.webhookUrl) syncGoogleDriveOnly(false);
-      if (db.settings.tgToken && db.settings.tgChatId) syncTelegramOnly(false);
+      // تُعلَّم "بانتظار الرفع" أولاً، فإن لم يوجد إنترنت تُرفع تلقائياً عند عودته
+      if (db.settings.webhookUrl) { localStorage.setItem('naifnet_pending_sync', '1'); syncGoogleDriveOnly(false); }
+      if (db.settings.tgToken && db.settings.tgChatId) { localStorage.setItem('naifnet_pending_tg', '1'); syncTelegramOnly(false); }
     }
   }
 
@@ -4180,43 +4181,9 @@ Q`;
     }
   }
 
+  // كانت ترفع مباشرة فتمسح من السحابة ما أضافه دفتر الحسابات؛ الآن تجلب وتدمج ثم ترفع
   async function syncGoogleDriveOnly(showAlert) {
-    const webhookUrl = db.settings.webhookUrl;
-    if (!webhookUrl) {
-      setBadge('googleSyncBadge', 'Google: غير مربوط', 'err');
-      if (showAlert) alert('⚠️ يرجى لصق رابط Google Drive (Webhook) في قسم (الإعدادات) أولاً.');
-      return;
-    }
-    if (!navigator.onLine) {
-      setBadge('googleSyncBadge', 'Google: أوفلاين', 'wait');
-      if (showAlert) alert('📴 لا يوجد اتصال بالإنترنت حالياً.');
-      return;
-    }
-
-    setBadge('googleSyncBadge', 'Google: جاري الرفع...', 'wait');
-    const nowStr = getFormattedNow();
-    try {
-      const res = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ timestamp: nowStr, data: dbForCloud(), key: getCloudKey() })
-      });
-      const resultText = await res.text();
-      const resultJson = JSON.parse(resultText);
-      if (resultJson && (resultJson.status === 'success' || resultJson.status === 'ok' || resultJson.result === 'ok')) {
-        db.settings.lastBackup = nowStr;
-        localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
-        setBadge('googleSyncBadge', 'Google: ✅ تمت المزامنة', 'ok');
-        document.getElementById('lastBackupTime').innerText = `🕒 ${nowStr}`;
-        if (showAlert) alert(`✅ تمت المزامنة مع Google Drive وتحديث جداول Google Sheets بنجاح!\n🕒 ${nowStr}`);
-      } else {
-        setBadge('googleSyncBadge', 'Google: ❌ فشلت', 'err');
-        if (showAlert) alert(`❌ فشلت مزامنة Google Drive:\n${resultJson.message || 'خطأ في السكربت'}`);
-      }
-    } catch (e) {
-      setBadge('googleSyncBadge', 'Google: ❌ خطأ اتصال', 'err');
-      if (showAlert) alert('❌ فشلت مزامنة Google Drive (تأكد من الإنترنت وصلاحية النشر Anyone).');
-    }
+    return cloudSyncA(showAlert);
   }
 
   async function syncTelegramOnly(showAlert) {
@@ -4228,8 +4195,9 @@ Q`;
       return;
     }
     if (!navigator.onLine) {
-      setBadge('tgSyncBadge', 'Telegram: أوفلاين', 'wait');
-      if (showAlert) alert('📴 لا يوجد اتصال بالإنترنت حالياً.');
+      localStorage.setItem('naifnet_pending_tg', '1');
+      setBadge('tgSyncBadge', 'Telegram: أوفلاين (سيُرسل عند الاتصال)', 'wait');
+      if (showAlert) alert('📴 لا يوجد إنترنت. ستُرسل النسخة تلقائياً عند عودة الاتصال.');
       return;
     }
 
@@ -4238,11 +4206,12 @@ Q`;
     const stamp = nowStr.replace(/[:|\s]/g, '-');
     try {
       const fileName = `NaifNet_Backup_${stamp}.json`;
-      const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+      // نسخة موحدة: بيانات البرنامجين في ملف واحد
+      const { blob, fromCloud } = await combinedBackupBlob();
       const formData = new FormData();
       formData.append('chat_id', chatId);
       formData.append('document', blob, fileName);
-      formData.append('caption', `☁️ نسخة احتياطية - ${db.settings.networkTitle || 'شبكة نائف نت'}\n🕒 ${nowStr}\n🏪 البقالات: ${db.clients.length} | 🧾 السندات: ${db.transactions.length}`);
+      formData.append('caption', `☁️ نسخة احتياطية - ${db.settings.networkTitle || 'شبكة نائف نت'}\n🕒 ${nowStr}\n🏪 البقالات: ${db.clients.length} | 🧾 السندات: ${db.transactions.length}\n${fromCloud ? '✅ تشمل البرنامجين' : '⚠️ دفتر الحسابات فيها محوّل (لم يُجلب من السحابة)'}`);
 
       const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
         method: 'POST',
@@ -4250,6 +4219,7 @@ Q`;
       });
       const data = await res.json();
       if (data.ok) {
+        localStorage.removeItem('naifnet_pending_tg');
         db.settings.lastBackup = nowStr;
         localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
         setBadge('tgSyncBadge', 'Telegram: ✅ تم الإرسال', 'ok');
@@ -4404,16 +4374,23 @@ Q`;
     alert(`✅ تم حذف ${toRemove.length} سند مكرر وإعادة احتساب الأرصدة.`);
   }
 
-  function downloadBackupToPhone() {
+  async function downloadBackupToPhone() {
     const nowStr = getFormattedNow();
     const stamp = nowStr.replace(/[:|\s]/g, '-');
     const fileName = `نسخة_نائف_نت_${stamp}.json`;
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+    // نسخة موحدة: بيانات البرنامجين في ملف واحد، تُستعاد في أي منهما
+    showToast('⏳ جاري تجهيز النسخة الموحدة...');
+    const { blob, fromCloud } = await combinedBackupBlob();
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = fileName;
+    document.body.appendChild(link);
     link.click();
-    showToast(`⬇️ تم تنزيل النسخة: ${fileName}`);
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+    showToast(fromCloud
+      ? `⬇️ تم تنزيل النسخة الموحدة (البرنامجين): ${fileName}`
+      : `⬇️ تم التنزيل. ⚠️ بدون إنترنت: دفتر الحسابات فيها محوّل من بيانات هذا البرنامج`);
   }
 
   function restoreFromFile(event) {
@@ -4421,82 +4398,53 @@ Q`;
     if (!file) return;
     const reader = new FileReader();
     reader.onload = function(e) {
-      try {
-        const imported = JSON.parse(e.target.result);
-        
-        // 1. إذا كانت النسخة الاحتياطية من النظام الجديد الموحد
-        if (imported && Array.isArray(imported.clients) && Array.isArray(imported.cards)) {
-          db = { ...db, ...imported, settings: { ...db.settings, ...(imported.settings || {}) } };
-          saveDB(false);
-          setNextVoucherUI();
-          renderAll();
-          alert(`✅ تم استعادة النسخة الاحتياطية بنجاح!`);
-        } 
-        // 2. إذا كانت النسخة الاحتياطية من النظام القديم (naif_net_ledger)
-        else if (imported && typeof imported === 'object' && !Array.isArray(imported)) {
-          let importedCount = 0;
-          Object.keys(imported).forEach(custName => {
-            const entry = imported[custName];
-            if (!entry || !Array.isArray(entry.transactions)) return;
+      let imported;
+      try { imported = JSON.parse(e.target.result); } catch (err) { alert('❌ الملف ليس نسخة احتياطية صالحة (JSON تالف)'); return; }
 
-            let client = db.clients.find(c => c.name.trim() === custName.trim());
-            if (!client) {
-              client = {
-                id: 'cl_imp_' + Date.now() + '_' + Math.floor(Math.random() * 999),
-                name: custName.trim(),
-                phone: entry.phone || '',
-                balance: 0
-              };
-              db.clients.push(client);
-            } else if (!client.phone && entry.phone) {
-              client.phone = entry.phone;
-            }
-
-            entry.transactions.forEach(lt => {
-              const txId = 'imp_tx_' + (lt.id || (lt.date + '_' + lt.amount + '_' + Math.random()));
-              if (!db.transactions.some(t => t.id === txId) && !txLegacyIdExists(lt.id)) {
-                const isDebit = lt.type === 'debit';
-                const amt = Number(lt.amount) || 0;
-                db.transactions.push({
-                  id: txId,
-                  voucherNo: Number(db.settings.nextVoucherNo) || 1001,
-                  clientId: client.id,
-                  type: isDebit ? 'details' : 'payment',
-                  isoDate: lt.date || getTodayISO(),
-                  date: lt.date ? (lt.time ? `${lt.date} (${lt.time})` : lt.date) : getFormattedNow(),
-                  day: getDayNameFromISO(lt.date),
-                  items: [],
-                  billTotal: isDebit ? amt : 0,
-                  oldBalance: 0,
-                  grandTotal: 0,
-                  paid: isDebit ? 0 : amt,
-                  payMethod: isDebit ? '' : 'نقداً',
-                  remaining: 0,
-                  serialRange: '',
-                  note: lt.note || ''
-                });
-                db.settings.nextVoucherNo = (Number(db.settings.nextVoucherNo) || 1001) + 1;
-                importedCount++;
-              }
-            });
-            recalculateClientBalance(client.id);
-          });
-
-          if (importedCount > 0) {
-            db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
-            saveDB(false);
-            setNextVoucherUI();
-            renderAll();
-            alert(`✅ تم استيراد ودمج ${importedCount} حركة من نسختك الاحتياطية القديمة بنجاح!`);
-          } else {
-            alert('⚠️ لم يتم العثور على حركات جديدة في الملف المحدد.');
-          }
-        } else {
-          alert('❌ ملف النسخة الاحتياطية غير صالح');
-        }
-      } catch (err) {
-        alert('❌ حدث خطأ أثناء قراءة الملف');
+      // تحديد نوع الملف: موحد (البرنامجين) / قاعدة هذا البرنامج / دفتر الحسابات القديم
+      let fileDb = null, fileLedger = null;
+      if (imported && imported.naifnetBackup) {
+        if (isProDb_(imported.db)) fileDb = imported.db;
+        if (isValidLedger_(imported.ledger)) fileLedger = imported.ledger;
+      } else if (isProDb_(imported)) {
+        fileDb = imported;
+      } else if (isValidLedger_(imported) && Object.keys(imported).length) {
+        fileLedger = imported;
       }
+      if (!fileDb && !fileLedger) { alert('❌ ملف النسخة الاحتياطية غير صالح أو فارغ'); return; }
+
+      const msg = fileDb
+        ? `⚠️ سيتم استبدال بيانات هذا البرنامج بالنسخة (${fileDb.clients.length} عميل / ${fileDb.transactions.length} سند)` + (fileLedger ? '\nثم دمج حركات دفتر الحسابات الموجودة في الملف.' : '') + '\n\nتُحفظ نسخة من بياناتك الحالية في الجهاز قبل الاستبدال. متابعة؟'
+        : '📒 هذا ملف دفتر الحسابات: سيتم دمج حركاته مع بياناتك (بدون تكرار ولا حذف). متابعة؟';
+      if (!confirm(msg)) return;
+
+      try { localStorage.setItem('naifnet_accounting_db_prev', JSON.stringify(db)); } catch (_) {}
+
+      if (fileDb) {
+        db = {
+          ...db,
+          ...fileDb,
+          stockLogs: fileDb.stockLogs || [],
+          expenses: fileDb.expenses || [],
+          actualStockCounts: fileDb.actualStockCounts || {},
+          settings: { ...db.settings, ...(fileDb.settings || {}) }
+        };
+      }
+      const added = fileLedger ? importLedgerIntoDb(fileLedger, 'imp_tx_') : 0;
+
+      let maxV = Number(db.settings.nextVoucherNo) || 1001;
+      db.transactions.forEach(t => { if (Number(t.voucherNo) >= maxV) maxV = Number(t.voucherNo) + 1; });
+      db.settings.nextVoucherNo = maxV;
+      db.clients.forEach(c => recalculateClientBalance(c.id));
+
+      // بعد الاستعادة: أول مزامنة تكون "إضافة فقط" حتى لا يُحذف شيء مما استعدته
+      localStorage.removeItem('naifnet_legacy_base');
+      saveDB(true);
+      setNextVoucherUI();
+      renderAll();
+      alert(fileDb
+        ? `✅ تمت الاستعادة بنجاح!` + (added ? `\n➕ ودُمجت ${added} حركة من دفتر الحسابات.` : '')
+        : (added ? `✅ تم دمج ${added} حركة من دفتر الحسابات بنجاح!` : '⚠️ لا توجد حركات جديدة في الملف (كلها موجودة).'));
     };
     reader.readAsText(file);
     event.target.value = '';
@@ -4908,37 +4856,43 @@ Q`;
     return (db.settings.webhookUrl || localStorage.getItem('naif_net_cloud_url') || '').trim();
   }
 
+  // تحويل قاعدة هذا البرنامج إلى صيغة دفتر الحسابات (البرنامج الثاني)
+  function buildLedgerFromDb(srcDb) {
+    const legacyLedger = {};
+    (srcDb.clients || []).forEach(c => {
+      const txs = (srcDb.transactions || [])
+        .filter(t => t.clientId === c.id)
+        .slice()
+        .reverse()
+        .map(t => {
+          const isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
+          return {
+            id: Number(String(t.id || '').replace(/\D/g, '')) || Date.now(),
+            date: extractISODate(t) || getTodayISO(),
+            time: '',
+            type: isCredit ? 'credit' : 'debit',
+            amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
+            note: (() => {
+              const itemsText = (t.items && t.items.length)
+                ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join('، ')
+                : '';
+              return itemsText
+                ? (t.note ? `${itemsText} - ${t.note}` : itemsText)
+                : (t.note || getTxTypeTitle(t.type));
+            })()
+          };
+        });
+      legacyLedger[c.name] = {
+        phone: c.phone || '',
+        transactions: txs
+      };
+    });
+    return legacyLedger;
+  }
+
   function mirrorDataToLegacyKeys() {
     try {
-      const legacyLedger = {};
-      db.clients.forEach(c => {
-        const txs = db.transactions
-          .filter(t => t.clientId === c.id)
-          .slice()
-          .reverse()
-          .map(t => {
-            const isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
-            return {
-              id: Number(String(t.id || '').replace(/\D/g, '')) || Date.now(),
-              date: extractISODate(t) || getTodayISO(),
-              time: '',
-              type: isCredit ? 'credit' : 'debit',
-              amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
-              note: (() => {
-                const itemsText = (t.items && t.items.length)
-                  ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join('، ')
-                  : '';
-                return itemsText
-                  ? (t.note ? `${itemsText} - ${t.note}` : itemsText)
-                  : (t.note || getTxTypeTitle(t.type));
-              })()
-            };
-          });
-        legacyLedger[c.name] = {
-          phone: c.phone || '',
-          transactions: txs
-        };
-      });
+      const legacyLedger = buildLedgerFromDb(db);
       localStorage.setItem('naif_net_ledger', JSON.stringify(legacyLedger));
       if (db.settings.webhookUrl) localStorage.setItem('naif_net_cloud_url', db.settings.webhookUrl);
       if (db.settings.tgToken) localStorage.setItem('naif_net_tg_token', db.settings.tgToken);
@@ -5072,6 +5026,283 @@ Q`;
     }
   }
 
+
+  // =====================================================================
+  // النسخة الاحتياطية الموحدة + المزامنة التلقائية مع البرنامج الثاني (دفتر الحسابات)
+  // صيغة الملف: { naifnetBackup: 1, source, createdAt, db, ledger }
+  //  - db: بيانات هذا البرنامج كاملة | ledger: بيانات دفتر الحسابات
+  //  - الملف يُستعاد في البرنامجين، والملفات القديمة لكل برنامج ما زالت تُستعاد
+  // =====================================================================
+  const NB_PENDING_SYNC = 'naifnet_pending_sync';
+  const NB_PENDING_TG = 'naifnet_pending_tg';
+  const NB_BASE = 'naifnet_legacy_base';
+  const NB_MAX_AUTO_REMOVE = 20; // حماية: لا حذف تلقائي لأكثر من هذا العدد دفعة واحدة
+
+  function txKey_(id) {
+    const d = String(id == null ? '' : id).replace(/\D/g, '');
+    const n = Number(d);
+    return d && n ? String(n) : '';
+  }
+
+  function isValidLedger_(l) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
+    return Object.keys(l).every(n => l[n] && Array.isArray(l[n].transactions));
+  }
+
+  function isProDb_(d) {
+    return !!(d && typeof d === 'object' && Array.isArray(d.clients) && Array.isArray(d.transactions));
+  }
+
+  // دفتر البرنامج الثاني إن كان على نفس النطاق (نفس الجهاز والموقع)
+  function readStoredLedger_() {
+    try {
+      const l = JSON.parse(localStorage.getItem('naif_net_ledger') || 'null');
+      return isValidLedger_(l) && Object.keys(l).length ? l : null;
+    } catch (_) { return null; }
+  }
+
+  // جلب مع مهلة (حتى لا يعلق الزر إذا الإنترنت ضعيف)
+  async function fetchWithTimeout_(u, ms) {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const t = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+    try { return await fetch(u, ctl ? { signal: ctl.signal } : {}); } finally { if (t) clearTimeout(t); }
+  }
+
+  // دفتر الحسابات (البرنامج الثاني على موقع آخر) يُجلب من السحابة المشتركة
+  async function fetchCloudLedger_() {
+    const url = getUnifiedCloudUrl();
+    if (!url || !navigator.onLine || !getCloudKey()) return null;
+    try {
+      const res = await fetchWithTimeout_(url + (url.includes('?') ? '&' : '?') + 'nocache=' + Date.now() + '&key=' + encodeURIComponent(getCloudKey()), 8000);
+      const l = JSON.parse(await res.text());
+      return isValidLedger_(l) && Object.keys(l).length ? l : null;
+    } catch (_) { return null; }
+  }
+
+  function buildCombinedBackup(cloudLedger) {
+    return {
+      naifnetBackup: 1,
+      source: 'pro',
+      createdAt: new Date().toISOString(),
+      ledgerFrom: cloudLedger ? 'cloud' : 'converted',
+      db: JSON.parse(JSON.stringify(db)),
+      ledger: cloudLedger || readStoredLedger_() || buildLedgerFromDb(db)
+    };
+  }
+
+  // يرجع { blob, fromCloud }: fromCloud=true يعني الملف فيه دفتر الحسابات الفعلي من السحابة
+  async function combinedBackupBlob() {
+    const cloudLedger = await fetchCloudLedger_();
+    const blob = new Blob([JSON.stringify(buildCombinedBackup(cloudLedger), null, 2)], { type: 'application/json' });
+    return { blob, fromCloud: !!cloudLedger };
+  }
+
+  // سند جديد في هذا البرنامج من حركة دفتر الحسابات
+  function txFromLedger_(lt, clientId, prefix) {
+    const isDebit = lt.type === 'debit';
+    const amt = Number(lt.amount) || 0;
+    const tx = {
+      id: prefix + (lt.id || (lt.date + '_' + amt + '_' + Math.floor(Math.random() * 99999))),
+      voucherNo: Number(db.settings.nextVoucherNo) || 1001,
+      clientId,
+      type: isDebit ? 'details' : 'payment',
+      isoDate: lt.date || getTodayISO(),
+      date: lt.date ? (lt.time ? `${lt.date} (${lt.time})` : lt.date) : getFormattedNow(),
+      day: getDayNameFromISO(lt.date),
+      items: [],
+      billTotal: isDebit ? amt : 0,
+      oldBalance: 0,
+      grandTotal: 0,
+      paid: isDebit ? 0 : amt,
+      payMethod: isDebit ? '' : 'نقداً',
+      remaining: 0,
+      serialRange: '',
+      note: lt.note || ''
+    };
+    db.settings.nextVoucherNo = (Number(db.settings.nextVoucherNo) || 1001) + 1;
+    return tx;
+  }
+
+  function findOrCreateClient_(name, phone, prefix) {
+    const n = String(name || '').trim();
+    let client = db.clients.find(c => String(c.name || '').trim() === n);
+    if (!client) {
+      client = { id: prefix + Date.now() + '_' + Math.floor(Math.random() * 9999), name: n, phone: phone || '', balance: 0 };
+      db.clients.push(client);
+    } else if (!client.phone && phone) {
+      client.phone = phone;
+    }
+    return client;
+  }
+
+  // دمج دفتر حسابات (إضافة فقط، بلا تكرار) — للاستعادة من ملف
+  function importLedgerIntoDb(ledgerObj, prefix) {
+    let count = 0;
+    const have = new Set(db.transactions.map(t => txKey_(t.id)).filter(Boolean));
+    const touched = new Set();
+    Object.keys(ledgerObj).forEach(custName => {
+      const entry = ledgerObj[custName];
+      if (!entry || !Array.isArray(entry.transactions)) return;
+      const client = findOrCreateClient_(custName, entry.phone, 'cl_imp_');
+      touched.add(client.id);
+      entry.transactions.forEach(lt => {
+        const k = txKey_(lt.id);
+        if (k && have.has(k)) return;
+        db.transactions.push(txFromLedger_(lt, client.id, prefix));
+        if (k) have.add(k);
+        count++;
+      });
+    });
+    touched.forEach(cid => recalculateClientBalance(cid));
+    if (count) db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+    return count;
+  }
+
+  function isLedgerOriginTx_(t) {
+    return /^(leg_tx_|cld_tx_|imp_tx_|tx_sync_)/.test(String(t.id || ''));
+  }
+
+  function readBase_() {
+    try { return new Set(JSON.parse(localStorage.getItem(NB_BASE) || '[]')); } catch (_) { return new Set(); }
+  }
+
+  // دمج ثلاثي مع دفتر السحابة: يضيف ما أُضيف في دفتر الحسابات، ويحذف ما حُذف هناك
+  // (فقط الحركات التي أصلها دفتر الحسابات)، ولا يعيد ما حذفته أنت هنا
+  function mergeCloudLedger_(cloudLedger) {
+    const base = readBase_();
+    const local = new Map();
+    db.transactions.forEach(t => { const k = txKey_(t.id); if (k) local.set(k, t); });
+    const cloudKeys = new Set();
+    const touched = new Set();
+    let added = 0;
+
+    Object.keys(cloudLedger).forEach(custName => {
+      const entry = cloudLedger[custName];
+      if (!entry || !Array.isArray(entry.transactions)) return;
+      let client = null;
+      entry.transactions.forEach(lt => {
+        const k = txKey_(lt.id);
+        if (!k) return;
+        cloudKeys.add(k);
+        if (local.has(k) || base.has(k)) return; // موجود هنا، أو حذفته أنت هنا
+        if (!client) client = findOrCreateClient_(custName, entry.phone, 'cl_cld_');
+        const tx = txFromLedger_(lt, client.id, 'cld_tx_');
+        db.transactions.push(tx);
+        local.set(k, tx);
+        touched.add(client.id);
+        added++;
+      });
+      if (!client && entry.phone) {
+        const c = db.clients.find(x => String(x.name || '').trim() === custName.trim());
+        if (c && !c.phone) c.phone = entry.phone;
+      }
+    });
+
+    const toRemove = db.transactions.filter(t => {
+      const k = txKey_(t.id);
+      return k && isLedgerOriginTx_(t) && base.has(k) && !cloudKeys.has(k);
+    });
+    let removed = 0, removeSkipped = 0;
+    if (toRemove.length > NB_MAX_AUTO_REMOVE) {
+      removeSkipped = toRemove.length;
+    } else if (toRemove.length) {
+      const ids = new Set(toRemove.map(t => t.id));
+      toRemove.forEach(t => touched.add(t.clientId));
+      db.transactions = db.transactions.filter(t => !ids.has(t.id));
+      removed = toRemove.length;
+    }
+
+    touched.forEach(cid => recalculateClientBalance(cid));
+    if (added) db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+    return { added, removed, removeSkipped };
+  }
+
+  let cloudSyncBusy = false;
+  let cloudSyncAgain = false;
+
+  // المزامنة الآمنة: جلب دفتر الحسابات من السحابة ← دمج ← رفع قاعدة هذا البرنامج
+  async function cloudSyncA(showAlert) {
+    const url = getUnifiedCloudUrl();
+    if (!url) {
+      setBadge('googleSyncBadge', 'Google: غير مربوط', 'err');
+      if (showAlert) alert('⚠️ يرجى لصق رابط Google Drive (Webhook) في قسم (الإعدادات) أولاً.');
+      return false;
+    }
+    if (!navigator.onLine) {
+      localStorage.setItem(NB_PENDING_SYNC, '1');
+      setBadge('googleSyncBadge', 'Google: أوفلاين (سيُرفع عند الاتصال)', 'wait');
+      if (showAlert) alert('📴 لا يوجد إنترنت. البيانات محفوظة في جهازك وستُرفع تلقائياً عند عودة الاتصال.');
+      return false;
+    }
+    if (cloudSyncBusy) { cloudSyncAgain = true; return null; }
+    cloudSyncBusy = true;
+    localStorage.setItem(NB_PENDING_SYNC, '1');
+    setBadge('googleSyncBadge', 'Google: جاري المزامنة...', 'wait');
+    const nowStr = getFormattedNow();
+    let ok = false;
+    try {
+      // 1) جلب دفتر الحسابات ودمجه
+      let merge = { added: 0, removed: 0, removeSkipped: 0 };
+      const getRes = await fetch(url + (url.includes('?') ? '&' : '?') + 'nocache=' + Date.now() + '&key=' + encodeURIComponent(getCloudKey()));
+      let cloud = null;
+      try { cloud = JSON.parse(await getRes.text()); } catch (_) {}
+      if (cloud && cloud.status === 'error') throw new Error(cloud.message || 'server_error');
+      if (isValidLedger_(cloud) && Object.keys(cloud).length) merge = mergeCloudLedger_(cloud);
+      if (merge.added || merge.removed) {
+        localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
+        renderAll();
+      }
+
+      // 2) رفع القاعدة كاملة (الخادم يحدّث ملف دفتر الحسابات منها تلقائياً)
+      const postRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ timestamp: nowStr, data: dbForCloud(), key: getCloudKey() })
+      });
+      let out = null;
+      try { out = JSON.parse(await postRes.text()); } catch (_) {}
+      if (!out || !(out.status === 'success' || out.status === 'ok' || out.result === 'ok')) {
+        throw new Error((out && out.message) || 'post_failed');
+      }
+
+      // 3) نجاح: تحديث نقطة المقارنة وإلغاء علامة "بانتظار الرفع"
+      localStorage.setItem(NB_BASE, JSON.stringify(db.transactions.map(t => txKey_(t.id)).filter(Boolean)));
+      if (!cloudSyncAgain) localStorage.removeItem(NB_PENDING_SYNC);
+      db.settings.lastBackup = nowStr;
+      localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
+      setBadge('googleSyncBadge', 'Google: ✅ تمت المزامنة', 'ok');
+      document.getElementById('lastBackupTime').innerText = `🕒 ${nowStr}`;
+      ok = true;
+
+      const note = [];
+      if (merge.added) note.push(`➕ ${merge.added} حركة من دفتر الحسابات`);
+      if (merge.removed) note.push(`➖ ${merge.removed} حركة حُذفت في دفتر الحسابات`);
+      if (merge.removeSkipped) note.push(`⚠️ تم تجاهل حذف ${merge.removeSkipped} حركة دفعة واحدة للحماية`);
+      if (showAlert) alert(`✅ تمت المزامنة مع Google Drive بنجاح!\n🕒 ${nowStr}` + (note.length ? '\n\n' + note.join('\n') : ''));
+      else if (note.length) showToast('☁️ ' + note.join(' | '));
+    } catch (e) {
+      const unauthorized = e && e.message === 'unauthorized';
+      setBadge('googleSyncBadge', unauthorized ? 'Google: 🔑 المفتاح غير صحيح' : 'Google: ❌ لم تُرفع (ستُعاد تلقائياً)', 'err');
+      if (showAlert) alert(unauthorized
+        ? '🔑 مفتاح السحابة غير صحيح أو غير مضبوط. البيانات محفوظة في جهازك.'
+        : '❌ تعذرت المزامنة الآن. البيانات محفوظة في جهازك وستُرفع تلقائياً عند توفر الاتصال.');
+    } finally {
+      cloudSyncBusy = false;
+      if (cloudSyncAgain) { cloudSyncAgain = false; cloudSyncA(false); }
+    }
+    return ok;
+  }
+
+  // رفع كل ما تأخر بسبب انقطاع الإنترنت
+  async function flushPendingSync() {
+    if (!navigator.onLine) return;
+    if (localStorage.getItem(NB_PENDING_SYNC) === '1' && getUnifiedCloudUrl()) await cloudSyncA(false);
+    if (localStorage.getItem(NB_PENDING_TG) === '1' && db.settings.tgToken && db.settings.tgChatId) await syncTelegramOnly(false);
+  }
+  window.addEventListener('online', () => { setTimeout(flushPendingSync, 1500); });
+  setInterval(() => {
+    if (localStorage.getItem(NB_PENDING_SYNC) === '1' || localStorage.getItem(NB_PENDING_TG) === '1') flushPendingSync();
+  }, 60000);
 
   function toggleTopActionsDrawer() {
     const bar = document.getElementById('topBackupDrawer');
