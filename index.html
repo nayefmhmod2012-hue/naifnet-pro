@@ -1893,7 +1893,7 @@ function grantPermissions() {
               oldBalance: 0,
               grandTotal: 0,
               paid: isDebit ? 0 : amt,
-              payMethod: isDebit ? '' : 'نقداً',
+              payMethod: isDebit ? '' : detectPayMethod_(lt),
               remaining: 0,
               serialRange: '',
               note: lt.note || ''
@@ -1980,6 +1980,8 @@ function grantPermissions() {
     }
 
     // الجلب والدمج التلقائي الصامت من Google Drive عند فتح المتصفح
+    if (repairLedgerPayMethods_()) renderAll();
+
     // إن كانت هناك تعديلات لم تُرفع (أوفلاين) تُرفع أولاً حتى لا تُرجع السحابة ما حذفته
     if (navigator.onLine && getUnifiedCloudUrl()) {
       (async () => {
@@ -4844,8 +4846,46 @@ Q`;
   }
 
   // نسخة من البيانات للسحابة بدون الأسرار (توكن تيليجرام، الأرقام السرية، رابط السحابة)
+  // وصف السند كما يظهر في الكشف (يُرسل لدفتر الحسابات حتى تظهر طريقة الدفع هناك)
+  function ledgerNoteFor_(t) {
+    const itemsText = (t.items && t.items.length)
+      ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join('، ')
+      : '';
+    if (itemsText) return t.note ? `${itemsText} - ${t.note}` : itemsText;
+    if (t.note) return t.note;
+    const isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
+    if (isCredit) return t.payMethod ? `واصل (${t.payMethod})` : 'واصل';
+    return getTxTypeTitle(t.type);
+  }
+
+  // طريقة الدفع لحركة قادمة من دفتر الحسابات: الحقل نفسه، أو من نص الوصف
+  const PAY_METHODS_ = ['كريمي إيداع', 'ون كاش', 'فلوسك', 'حوالة', 'جيب', 'نقداً', 'نقد'];
+  function detectPayMethod_(lt) {
+    if (lt && lt.payMethod) return lt.payMethod === 'نقد' ? 'نقداً' : lt.payMethod;
+    const n = String((lt && lt.note) || '');
+    const m = PAY_METHODS_.find(x => n.includes(x));
+    return !m || m === 'نقد' ? 'نقداً' : m;
+  }
+
+  // تصحيح لمرة واحدة: حركات دفتر الحسابات القديمة كانت تُسجل كلها "نقداً"
+  function repairLedgerPayMethods_() {
+    let changed = 0;
+    db.transactions.forEach(t => {
+      if (!isLedgerOriginTx_(t) || t.type !== 'payment') return;
+      const m = detectPayMethod_({ note: t.note });
+      if (m !== 'نقداً' && t.payMethod !== m) { t.payMethod = m; changed++; }
+    });
+    if (changed) localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
+    return changed;
+  }
+
   function dbForCloud() {
     const copy = JSON.parse(JSON.stringify(db));
+    // سندات القبض بدون ملاحظة: تُرسل بوصف "واصل (طريقة الدفع)" ليظهر في دفتر الحسابات
+    (copy.transactions || []).forEach(t => {
+      const isCredit = (Number(t.paid) || 0) > 0 && (Number(t.billTotal) || 0) === 0;
+      if (isCredit && !t.note && !(t.items && t.items.length) && t.payMethod) t.note = `واصل (${t.payMethod})`;
+    });
     if (copy.settings) {
       ['tgToken', 'tgChatId', 'appPin', 'cloudPin', 'webhookUrl'].forEach(k => { delete copy.settings[k]; });
     }
@@ -4872,14 +4912,8 @@ Q`;
             time: '',
             type: isCredit ? 'credit' : 'debit',
             amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
-            note: (() => {
-              const itemsText = (t.items && t.items.length)
-                ? t.items.map(i => `${i.name} (${i.qty}×${i.price})`).join('، ')
-                : '';
-              return itemsText
-                ? (t.note ? `${itemsText} - ${t.note}` : itemsText)
-                : (t.note || getTxTypeTitle(t.type));
-            })()
+            note: ledgerNoteFor_(t),
+            ...(isCredit && t.payMethod ? { payMethod: t.payMethod } : {})
           };
         });
       legacyLedger[c.name] = {
@@ -4987,7 +5021,7 @@ Q`;
                       oldBalance: 0,
                       grandTotal: 0,
                       paid: isDebit ? 0 : amt,
-                      payMethod: isDebit ? '' : 'نقداً',
+                      payMethod: isDebit ? '' : detectPayMethod_(lt),
                       remaining: 0,
                       serialRange: '',
                       note: lt.note || ''
@@ -5114,7 +5148,7 @@ Q`;
       oldBalance: 0,
       grandTotal: 0,
       paid: isDebit ? 0 : amt,
-      payMethod: isDebit ? '' : 'نقداً',
+      payMethod: isDebit ? '' : detectPayMethod_(lt),
       remaining: 0,
       serialRange: '',
       note: lt.note || ''
