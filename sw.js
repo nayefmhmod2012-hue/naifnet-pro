@@ -2,7 +2,7 @@
 // مهم: البرنامجان على نفس النطاق يتشاركان مخزن الكاش، لذلك كل برنامج يحذف كاشه القديم فقط
 const CACHE_PREFIX = 'naifnet-pro-';
 const OLD_PREFIXES = ['naifnet-accounting-'];
-const CACHE_NAME = CACHE_PREFIX + 'v32';
+const CACHE_NAME = CACHE_PREFIX + 'v8-2026-12-15'; // غيّر هذا الرقم مع كل إصدار
 const ASSETS = [
   './',
   './index.html',

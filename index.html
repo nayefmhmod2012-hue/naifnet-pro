@@ -1308,9 +1308,9 @@ function grantPermissions() {
           <div><span>المتبقي</span><strong id="entry-stmt-rem" style="color:#dc2626;">0</strong></div>
         </div>
 
-        <div style="overflow-x:auto;">
+        <div style="overflow:auto; max-height:60vh;">
           <table>
-            <thead>
+            <thead style="position:sticky; top:0; z-index:1; background:#fff;">
               <tr>
                 <th style="width:16%;">رقم الفاتورة</th>
                 <th style="width:22%;">التاريخ</th>
@@ -1882,7 +1882,7 @@ function grantPermissions() {
             const amt = Number(lt.amount) || 0;
             db.transactions.push({
               id: legId,
-              voucherNo: Number(db.settings.nextVoucherNo) || 1001,
+              voucherNo: takeVoucherNo_(lt.voucherNo),
               clientId: client.id,
               type: isDebit ? 'details' : 'payment',
               isoDate: lt.date || getTodayISO(),
@@ -1898,7 +1898,6 @@ function grantPermissions() {
               serialRange: '',
               note: lt.note || ''
             });
-            db.settings.nextVoucherNo = (Number(db.settings.nextVoucherNo) || 1001) + 1;
             migratedCount++;
           }
         });
@@ -1906,7 +1905,7 @@ function grantPermissions() {
       });
 
       if (migratedCount > 0) {
-        db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+        db.transactions.sort(txNewestFirst_);
         localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
     if (typeof mirrorDataToLegacyKeys === 'function') mirrorDataToLegacyKeys();
       }
@@ -1981,6 +1980,10 @@ function grantPermissions() {
 
     // الجلب والدمج التلقائي الصامت من Google Drive عند فتح المتصفح
     if (repairLedgerPayMethods_()) renderAll();
+    // ترتيب الحركات المحفوظة (الأحدث أولاً) لتصحيح الترتيب القديم
+    db.transactions.sort(txNewestFirst_);
+    localStorage.setItem('naifnet_accounting_db', JSON.stringify(db));
+    renderAll();
 
     // إن كانت هناك تعديلات لم تُرفع (أوفلاين) تُرفع أولاً حتى لا تُرجع السحابة ما حذفته
     if (navigator.onLine && getUnifiedCloudUrl()) {
@@ -2323,9 +2326,9 @@ function grantPermissions() {
       document.getElementById('entry-bal-debit').innerText = d.toLocaleString() + ' ريال';
       document.getElementById('entry-bal-credit').innerText = cr.toLocaleString() + ' ريال';
       document.getElementById('entry-bal-net').innerText = (client.balance || 0).toLocaleString() + ' ريال';
-      const lastTx = cTxs[0];
+      const lastTx = clientTxsNewestFirst_(client.id)[0];
       document.getElementById('entry-last-move').innerText = lastTx
-        ? `آخر حركة: ${lastTx.date} — ${getTxTypeTitle(lastTx.type)}`
+        ? `آخر حركة: ${lastTx.date} — ${lastTx.voucherNo ? '#' + lastTx.voucherNo + ' ' : ''}${getTxTypeTitle(lastTx.type)}: ${(Number(lastTx.billTotal) || Number(lastTx.paid) || 0).toLocaleString()} ريال`
         : 'آخر حركة: لا توجد حركات سابقة';
       balCard.style.display = 'flex';
       renderEntryLeftStatement(client.name);
@@ -2344,7 +2347,7 @@ function grantPermissions() {
     if (!client) return;
 
     lastEntryClientName = client.name;
-    const txs = db.transactions.filter(t => t.clientId === client.id);
+    const txs = clientTxsNewestFirst_(client.id);
     let d = 0, cr = 0;
     txs.forEach(t => { d += (t.billTotal || 0); cr += (t.paid || 0); });
 
@@ -2356,7 +2359,7 @@ function grantPermissions() {
     document.getElementById('entry-stmt-rem').innerText = (client.balance || 0).toLocaleString() + ' ريال';
 
     const tbody = document.getElementById('entry-stmt-tbody');
-    tbody.innerHTML = txs.slice(0, 15).map(t => {
+    tbody.innerHTML = txs.map(t => {
       const desc = (t.items && t.items.length > 0)
         ? t.items.map(i => `${i.name}(${i.qty})`).join('+')
         : (t.note || getTxTypeTitle(t.type));
@@ -2908,8 +2911,25 @@ function grantPermissions() {
     renderAll();
   }
 
+  // ترتيب موحد: الأحدث أولاً (التاريخ ← وقت الإنشاء من رقم الحركة ← رقم الفاتورة)
+  // لا يعتمد على ترتيب الحفظ، لأن الحركات القادمة من دفتر الحسابات تُضاف بترتيب مختلف
+  function txCreatedTs_(t) {
+    const d = String(t.id || '').replace(/\D/g, '');
+    return d.length >= 13 ? Number(d.slice(-13)) || 0 : 0;
+  }
+  function txNewestFirst_(a, b) {
+    const da = extractISODate(a) || '', dbb = extractISODate(b) || '';
+    if (da !== dbb) return dbb.localeCompare(da);
+    const ta = txCreatedTs_(a), tb = txCreatedTs_(b);
+    if (ta !== tb) return tb - ta;
+    return (Number(b.voucherNo) || 0) - (Number(a.voucherNo) || 0);
+  }
+  function clientTxsNewestFirst_(clientId) {
+    return db.transactions.filter(t => t.clientId === clientId).sort(txNewestFirst_);
+  }
+
   function getDaysSinceLastPayment(clientId) {
-    const payTxs = db.transactions.filter(t => t.clientId === clientId && (Number(t.paid) || 0) > 0);
+    const payTxs = clientTxsNewestFirst_(clientId).filter(t => (Number(t.paid) || 0) > 0);
     if (payTxs.length === 0) return null;
     const lastIso = extractISODate(payTxs[0]);
     if (!lastIso) return null;
@@ -2937,7 +2957,7 @@ function grantPermissions() {
     cTxs.forEach(t => {
       const iso = extractISODate(t);
       const parsedDate = iso ? new Date(iso).getTime() : 0;
-      const idNum = Number((t.id || '').replace(/\D/g, '')) || 0;
+      const idNum = Number(String(t.id || '').replace(/\D/g, '')) || 0;
       const score = parsedDate > 0 ? parsedDate + (idNum % 86400000) : idNum;
       if (score > latest) latest = score;
     });
@@ -2977,8 +2997,37 @@ function grantPermissions() {
       return;
     }
 
+    const esc = v => String(v == null ? '' : v).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    // وصف مختصر للحركة (الأصناف أو البيان أو نوع السند)
+    const shortDesc = t => {
+      let d = (t.items && t.items.length)
+        ? t.items.map(i => `${i.name}(${i.qty})`).join('+')
+        : (t.note || getTxTypeTitle(t.type));
+      d = String(d);
+      return d.length > 38 ? d.slice(0, 38) + '…' : d;
+    };
+    const dateWithDay = t => {
+      const iso = extractISODate(t);
+      const day = t.day || (iso ? getDayNameFromISO(iso) : '');
+      return `${day ? day + ' ' : ''}${iso || t.date || ''}`;
+    };
+
     listEl.innerHTML = filtered.map(c => {
-      const count = db.transactions.filter(t => t.clientId === c.id).length;
+      const cTxs = clientTxsNewestFirst_(c.id);
+      const count = cTxs.length;
+      const lastTx = cTxs[0];
+      const lastPay = cTxs.find(t => (Number(t.paid) || 0) > 0);
+      const lastTxAmt = lastTx ? (Number(lastTx.billTotal) || Number(lastTx.paid) || 0) : 0;
+      const lastTxIsPay = lastTx && (Number(lastTx.paid) || 0) > 0 && !(Number(lastTx.billTotal) || 0);
+      const lastInfoHtml = `
+          <div style="font-size:0.74rem; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:6px 8px; margin-bottom:6px; line-height:1.7;">
+            <div>🕒 <b>آخر عملية:</b> ${lastTx
+              ? `${esc(dateWithDay(lastTx))}${lastTx.voucherNo ? ` | #${esc(lastTx.voucherNo)}` : ''} | ${esc(shortDesc(lastTx))}: <b style="color:${lastTxIsPay ? '#047857' : '#b45309'};">${lastTxAmt.toLocaleString()} ريال (${lastTxIsPay ? 'واصل' : 'عليه'})</b>`
+              : 'لا توجد عمليات'}</div>
+            <div>💵 <b>آخر سداد:</b> ${lastPay
+              ? `${esc(dateWithDay(lastPay))} | <b style="color:#047857;">${(Number(lastPay.paid) || 0).toLocaleString()} ريال</b>${lastPay.payMethod ? ` (${esc(lastPay.payMethod)})` : ''}`
+              : 'لم يسدد أي دفعة'}</div>
+          </div>`;
       const bal = c.balance || 0;
       const isOver = bal >= limit;
       const daysSince = getDaysSinceLastPayment(c.id);
@@ -3001,6 +3050,7 @@ function grantPermissions() {
             ${isOver ? '<span style="color:var(--danger); font-weight:800;"> (تجاوز سقف الدين)</span>' : ''}
             ${paymentStatusHtml}
           </div>
+          ${lastInfoHtml}
           <div class="grid-2">
             <button class="btn btn-primary btn-sm" onclick="openClientStatement('${c.id}')">📑 فتح الكشف / قبض</button>
             <button class="btn btn-success btn-sm" onclick="quickWhatsAppClient('${c.id}')">📲 واتساب الرصيد</button>
@@ -3155,7 +3205,8 @@ function grantPermissions() {
       descPart = isCredit ? (t.payMethod ? `واصل (${t.payMethod})` : 'واصل') : getTxTypeTitle(t.type);
     }
 
-    return `• ${datePart} | ${descPart}: ${amountVal.toLocaleString()} ريال (${sideWord})`;
+    const noPart = t.voucherNo ? `#${t.voucherNo} | ` : '';
+    return `• ${datePart} | ${noPart}${descPart}: ${amountVal.toLocaleString()} ريال (${sideWord})`;
   }
 
   function shareStatementWhatsApp(mode) {
@@ -4290,7 +4341,7 @@ Q`;
           }
         });
 
-        db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+        db.transactions.sort(txNewestFirst_);
         db.clients.forEach(c => recalculateClientBalance(c.id));
 
         (cloud.stockLogs || []).forEach(cs => {
@@ -4913,6 +4964,7 @@ Q`;
             type: isCredit ? 'credit' : 'debit',
             amount: isCredit ? (Number(t.paid) || 0) : Math.abs(Number(t.billTotal) || 0),
             note: ledgerNoteFor_(t),
+            ...(t.voucherNo ? { voucherNo: Number(t.voucherNo) } : {}),
             ...(isCredit && t.payMethod ? { payMethod: t.payMethod } : {})
           };
         });
@@ -5131,13 +5183,23 @@ Q`;
     return { blob, fromCloud: !!cloudLedger };
   }
 
+  // رقم سند موحد: يُعتمد رقم دفتر الحسابات إن لم يكن مستخدماً هنا، وإلا يأخذ الرقم التالي
+  function takeVoucherNo_(want) {
+    const w = Number(want);
+    let n;
+    if (Number.isInteger(w) && w > 0 && !db.transactions.some(t => Number(t.voucherNo) === w)) n = w;
+    else n = Number(db.settings.nextVoucherNo) || 1001;
+    db.settings.nextVoucherNo = Math.max(Number(db.settings.nextVoucherNo) || 1001, n + 1);
+    return n;
+  }
+
   // سند جديد في هذا البرنامج من حركة دفتر الحسابات
   function txFromLedger_(lt, clientId, prefix) {
     const isDebit = lt.type === 'debit';
     const amt = Number(lt.amount) || 0;
     const tx = {
       id: prefix + (lt.id || (lt.date + '_' + amt + '_' + Math.floor(Math.random() * 99999))),
-      voucherNo: Number(db.settings.nextVoucherNo) || 1001,
+      voucherNo: takeVoucherNo_(lt.voucherNo),
       clientId,
       type: isDebit ? 'details' : 'payment',
       isoDate: lt.date || getTodayISO(),
@@ -5153,7 +5215,6 @@ Q`;
       serialRange: '',
       note: lt.note || ''
     };
-    db.settings.nextVoucherNo = (Number(db.settings.nextVoucherNo) || 1001) + 1;
     return tx;
   }
 
@@ -5188,7 +5249,7 @@ Q`;
       });
     });
     touched.forEach(cid => recalculateClientBalance(cid));
-    if (count) db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+    if (count) db.transactions.sort(txNewestFirst_);
     return count;
   }
 
@@ -5247,7 +5308,7 @@ Q`;
     }
 
     touched.forEach(cid => recalculateClientBalance(cid));
-    if (added) db.transactions.sort((a, b) => (b.id || '').localeCompare(a.id || ''));
+    if (added) db.transactions.sort(txNewestFirst_);
     return { added, removed, removeSkipped };
   }
 
@@ -5315,6 +5376,7 @@ Q`;
       if (showAlert) alert(`✅ تمت المزامنة مع Google Drive بنجاح!\n🕒 ${nowStr}` + (note.length ? '\n\n' + note.join('\n') : ''));
       else if (note.length) showToast('☁️ ' + note.join(' | '));
     } catch (e) {
+      try { console.warn('cloudSyncA:', e && e.message); } catch (_) {}
       const unauthorized = e && e.message === 'unauthorized';
       setBadge('googleSyncBadge', unauthorized ? 'Google: 🔑 المفتاح غير صحيح' : 'Google: ❌ لم تُرفع (ستُعاد تلقائياً)', 'err');
       if (showAlert) alert(unauthorized
